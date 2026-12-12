@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, CheckCircle2, CloudLightning, CloudRain, ShieldAlert, Wind } from 'lucide-react';
 import {
+  FrontalRegime,
   PrecipitationPhaseAnalysis,
   SiteCalibrationConfig,
   SkyCoverEstimate,
@@ -55,6 +56,7 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
   isConfigured,
   onOpenStormCenter,
 }) => {
+  const frontal = summary.frontalBoundary;
   const level = resolveStormConditionLevel({
     gustTriggered,
     lightningTriggered,
@@ -62,6 +64,7 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
     phaseAnalysis,
     liveRainRateInHr: summary.liveRainRateInHr,
     isHapticPrecipOnsetActive: summary.isHapticPrecipOnsetActive,
+    frontalRegime: frontal.regime,
   });
 
   const estPeak = estimateOpenTerrainWind(
@@ -75,9 +78,14 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
 
   const calibratedEventRain = rainEventTotalIn * rainCalibrationTrim;
 
-  let headline = 'All Clear · Quiet Weather';
+  let headline =
+    frontal.regime === FrontalRegime.QUIET_FRONTAL_SHIFT
+      ? 'Quiet Frontal Shift Detected'
+      : 'All Clear · Quiet Weather';
   let detail = isConfigured
-    ? `${skyCover.label} · ${telemetry.pressureInHg.toFixed(2)} inHg (${telemetry.pressureTrend}) · ${phaseAnalysis.rationale}`
+    ? frontal.regime === FrontalRegime.QUIET_FRONTAL_SHIFT
+      ? frontal.summary
+      : `${skyCover.label} · ${telemetry.pressureInHg.toFixed(2)} inHg (${telemetry.pressureTrend}) · ${phaseAnalysis.rationale}`
     : 'Connect your WeatherFlow Tempest station in Settings to begin live storm & gust monitoring.';
 
   if (level === StormConditionLevel.WARNING) {
@@ -97,6 +105,11 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
     detail = reasons.join(' · ') || phaseAnalysis.rationale;
   } else if (level === StormConditionLevel.WATCH) {
     const reasons: string[] = [];
+    if (frontal.regime === FrontalRegime.ACTIVE_STORM_FRONT) {
+      reasons.push(
+        `Active Storm Front (${frontal.fromCardinal}→${frontal.toCardinal}, ΔTd ${frontal.dewPointDeltaF.toFixed(1)}°F)`
+      );
+    }
     if (pressureFallWatchActive) {
       reasons.push(`Pressure Falling ${summary.pressureDelta3HrInHg.toFixed(2)} inHg / 3h`);
     }
@@ -106,9 +119,18 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
       );
     }
     if (phaseAnalysis.surfaceHazard === SurfaceHazardRisk.FROST) {
-      reasons.push('Radiational Frost Advisory');
+      reasons.push(
+        summary.isValleyColdPool
+          ? `Valley Cold-Pool Frost Advisory (Δz ${Math.round(phaseAnalysis.basinReliefFt)} ft)`
+          : 'Radiational Frost Advisory'
+      );
+    } else if (phaseAnalysis.fogRisk) {
+      reasons.push(`Ground Fog Advisory (Spread ${phaseAnalysis.dewPointSpreadF.toFixed(1)}°F)`);
     }
-    headline = 'Weather Watch Active';
+    headline =
+      frontal.regime === FrontalRegime.ACTIVE_STORM_FRONT
+        ? 'Active Storm Front Watch'
+        : 'Weather Watch Active';
     detail = reasons.join(' · ') || phaseAnalysis.rationale;
   }
 

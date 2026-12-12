@@ -1,6 +1,19 @@
 import React, { useMemo } from 'react';
-import { CloudLightning, CloudRain, Gauge, Snowflake, Wind } from 'lucide-react';
 import {
+  Bell,
+  BellOff,
+  CloudLightning,
+  Droplets,
+  Gauge,
+  Minus,
+  Plus,
+  Snowflake,
+  Thermometer,
+  Wind,
+} from 'lucide-react';
+import {
+  FrontalRegime,
+  PrecipitationPhase,
   StormInterval,
   StormTelemetrySummary,
   SurfaceHazardRisk,
@@ -8,13 +21,20 @@ import {
   WindRoseMetric,
   WindTelemetry,
 } from '../engine/types';
-import { estimateOpenTerrainWind } from '../engine/calibration';
+import { calibrateRainRate, estimateOpenTerrainWind } from '../engine/calibration';
 import {
   classifyPrecipitationPhase,
   estimateSkyCover,
   surfaceHazardCompactLabel,
 } from '../engine/meteorology';
-import { degreesToCardinal, formatWindValue, windUnitLabel } from '../engine/units';
+import {
+  clamp,
+  convertWindFromMph,
+  convertWindToMph,
+  degreesToCardinal,
+  formatWindValue,
+  windUnitLabel,
+} from '../engine/units';
 import { StormConditionStatusBanner } from './StormConditionStatusBanner';
 import { LightningRadarChart, PressureDewPointChart, WindHistoryChart } from './TelemetryCharts';
 import { WindRoseCard } from './WindRoseCard';
@@ -25,6 +45,9 @@ interface StormCenterScreenProps {
   stormSummary: StormTelemetrySummary;
   isPressureFallWatchActive: boolean;
   onSelectInterval: (interval: StormInterval) => void;
+  onToggleAlerts: (enabled: boolean) => void;
+  onUpdateGustThreshold: (thresholdMph: number) => void;
+  onOpenWindAlerts: () => void;
 }
 
 const INTERVALS: StormInterval[] = [
@@ -35,12 +58,69 @@ const INTERVALS: StormInterval[] = [
   StormInterval.TWENTY_FOUR_HOURS,
 ];
 
+function formatWindowProfileLabel(interval: StormInterval): string {
+  switch (interval) {
+    case StormInterval.ONE_HOUR:
+      return '1 HR profile';
+    case StormInterval.THREE_HOURS:
+      return '3 HR profile';
+    case StormInterval.SIX_HOURS:
+      return '6 HR profile';
+    case StormInterval.TWELVE_HOURS:
+      return '12 HR profile';
+    case StormInterval.TWENTY_FOUR_HOURS:
+      return '24 HR profile';
+  }
+}
+
+function resolveCloudBasePill(cloudBaseFt: number | null): {
+  label: string;
+  toneClass: string;
+} {
+  if (cloudBaseFt == null) {
+    return {
+      label: 'Awaiting Data',
+      toneClass:
+        'bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700',
+    };
+  }
+  if (cloudBaseFt < 1000) {
+    return {
+      label: 'Fog / Near Surface',
+      toneClass:
+        'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/35',
+    };
+  }
+  if (cloudBaseFt < 3000) {
+    return {
+      label: 'Low Ceiling',
+      toneClass:
+        'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/35',
+    };
+  }
+  if (cloudBaseFt < 6500) {
+    return {
+      label: 'Mid-Level Deck',
+      toneClass:
+        'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 border-indigo-500/35',
+    };
+  }
+  return {
+    label: 'Clear / High Base',
+    toneClass:
+      'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/35',
+  };
+}
+
 export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
   preferences,
   telemetry,
   stormSummary,
   isPressureFallWatchActive,
   onSelectInterval,
+  onToggleAlerts,
+  onUpdateGustThreshold,
+  onOpenWindAlerts,
 }) => {
   const {
     windUnit,
@@ -56,6 +136,7 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
   const isConfigured = Boolean(
     preferences.personalAccessToken.trim() && stationConnection.stationId && stationConnection.deviceId
   );
+  const isLive = telemetry.isVerifiedLive;
   const uLabel = windUnitLabel(windUnit);
 
   const phaseAnalysis = useMemo(
@@ -75,6 +156,8 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
         isHapticPrecipOnsetActive: stormSummary.isHapticPrecipOnsetActive,
         isDewPointSpreadNarrowing: stormSummary.isDewPointSpreadNarrowing,
         isValleyColdPool: stormSummary.isValleyColdPool,
+        isColdAirAdvection: stormSummary.isColdAirAdvection,
+        frontalBoundary: stormSummary.frontalBoundary,
         windDirectionDeg: telemetry.windDirectionDeg,
         pressureDelta3HrInHg: stormSummary.pressureDelta3HrInHg,
         siteCalibration,
@@ -114,7 +197,63 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
     true
   );
 
+  // Calibrated Rain (Gauge Est.) calculations
+  const rawRateInHr = stormSummary.liveRainRateInHr;
+  const estRateInHr = calibrateRainRate(rawRateInHr, rainCalibrationTrim);
+  const rawAccumIn = stormSummary.rainAccumIn;
   const calibratedRainIn = stormSummary.calibratedRainAccumBaseIn * rainCalibrationTrim;
+  const accumDeltaIn = calibratedRainIn - rawAccumIn;
+
+  // Potential phase & status pill from unified meteorology engine
+  const isDry = phaseAnalysis.activePhase === PrecipitationPhase.DRY;
+  const phaseStatusPillText = !isLive
+    ? 'Awaiting Sensor'
+    : isDry
+    ? `Dry • Potential: ${phaseAnalysis.potentialPhaseLabel}`
+    : `Active • ${phaseAnalysis.label}`;
+
+  const phaseStatusPillClass = !isLive
+    ? 'bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700'
+    : phaseAnalysis.activePhase === PrecipitationPhase.FREEZING_RAIN ||
+      phaseAnalysis.isFreezingPotential
+    ? 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/35'
+    : phaseAnalysis.isWintryPotential
+    ? 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 border-indigo-500/35'
+    : isDry
+    ? 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/35'
+    : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/35';
+
+  const cloudBasePill = resolveCloudBasePill(isLive ? phaseAnalysis.cloudBaseFt : null);
+
+  const phaseTransitionNarrative = isLive
+    ? phaseAnalysis.transitionForecast
+    : 'Connect your Tempest station to compute real-time wet-bulb evaporative cooling, freezing transition risk, frontal shifts, and Valley Cold Pool monitoring.';
+
+  const isPhaseWarningTone =
+    isLive &&
+    (phaseAnalysis.isFreezingPotential ||
+      phaseAnalysis.isWintryPotential ||
+      phaseAnalysis.surfaceHazard !== SurfaceHazardRisk.NONE ||
+      phaseAnalysis.fogRisk ||
+      stormSummary.isValleyColdPool);
+
+  const frontal = stormSummary.frontalBoundary;
+  const frontalBadgeClass =
+    frontal.regime === FrontalRegime.ACTIVE_STORM_FRONT
+      ? 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/35'
+      : frontal.regime === FrontalRegime.QUIET_FRONTAL_SHIFT
+      ? 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 border-indigo-500/35'
+      : frontal.regime === FrontalRegime.APPROACHING_FRONT
+      ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/35'
+      : 'bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700';
+
+  // Stepper handler adjusting Peak Gust threshold cleanly in active unit
+  const stepGustThreshold = (deltaDisplayUnit: number) => {
+    const currentDisplay = Math.round(convertWindFromMph(gustThresholdMph, windUnit));
+    const nextDisplay = currentDisplay + deltaDisplayUnit;
+    const nextMph = clamp(Math.round(convertWindToMph(nextDisplay, windUnit)), 10, 75);
+    onUpdateGustThreshold(nextMph);
+  };
 
   return (
     <div className="space-y-4">
@@ -168,87 +307,304 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
         isConfigured={isConfigured}
       />
 
-      {/* Core Storm Panels: Precip Phase + Barometer + Lightning */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        {/* Precipitation Phase & Winter Microclimate */}
-        <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Snowflake className="w-4 h-4 text-sky-500" />
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Precipitation Phase
-                </h3>
-              </div>
-              <span className="font-mono text-xs font-bold text-sky-600 dark:text-sky-400">
-                {phaseAnalysis.label}
-              </span>
+      {/* 1. Dedicated Calibrated Rain (Gauge Est.) Card */}
+      <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-xl bg-sky-500/12 border border-sky-500/25 flex items-center justify-center shrink-0">
+              <Droplets className="w-4 h-4 text-sky-500" />
             </div>
-
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
-              {phaseAnalysis.rationale}
-            </p>
-
-            <div className="grid grid-cols-2 gap-2.5 mt-4">
-              <MiniMetric
-                label="Wet-Bulb"
-                value={telemetry.isVerifiedLive ? `${telemetry.wetBulbTempF.toFixed(1)}°F` : '—'}
-              />
-              <MiniMetric
-                label="Delta-T (Evap)"
-                value={telemetry.isVerifiedLive ? `${telemetry.deltaTF.toFixed(1)}°F` : '—'}
-              />
-              <MiniMetric
-                label="Dew Pt (Δ1h)"
-                value={
-                  telemetry.isVerifiedLive
-                    ? `${telemetry.dewPointF.toFixed(1)}°F (${stormSummary.dewPointDelta1HrF >= 0 ? '+' : ''}${stormSummary.dewPointDelta1HrF.toFixed(1)}°F)`
-                    : '—'
-                }
-              />
-              <MiniMetric
-                label="LCL Cloud Base"
-                value={phaseAnalysis.cloudBaseFt != null ? `~${phaseAnalysis.cloudBaseFt.toLocaleString()} ft` : '—'}
-              />
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Calibrated Rain (Gauge Est.)
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Raw haptic obs_st[12] register scaled by manual gauge calibration
+              </p>
             </div>
           </div>
 
-          <div className="mt-4 pt-3 border-t border-[#E6ECF5] dark:border-[#1E293B] flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-medium">
-            <span
-              className={
-                phaseAnalysis.surfaceHazard === SurfaceHazardRisk.BLACK_ICE
-                  ? 'text-rose-600 dark:text-rose-400'
-                  : phaseAnalysis.surfaceHazard === SurfaceHazardRisk.FROST
-                  ? 'text-sky-600 dark:text-sky-400'
-                  : 'text-slate-500 dark:text-slate-400'
-              }
-            >
-              Surface:{' '}
-              {phaseAnalysis.surfaceHazard === SurfaceHazardRisk.NONE
-                ? 'Clear'
-                : surfaceHazardCompactLabel(phaseAnalysis.surfaceHazard)}
+          <span className="px-2.5 py-1 rounded-full text-[11px] font-mono-tabular font-bold bg-sky-500/12 text-sky-700 dark:text-sky-300 border border-sky-500/30">
+            Trim {rainCalibrationTrim.toFixed(2)}x
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 mt-4">
+          <div className="rounded-2xl bg-[#F4F6FA] dark:bg-[#0B0F17]/75 border border-[#E6ECF5] dark:border-[#1E293B] p-3.5 sm:p-4">
+            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              Est. Rate
+            </div>
+            <div className="mt-1 flex items-baseline gap-1.5">
+              <span className="text-2xl sm:text-3xl font-mono-tabular font-bold text-sky-600 dark:text-sky-400">
+                {estRateInHr.toFixed(2)}
+              </span>
+              <span className="text-xs font-mono text-slate-500 dark:text-slate-400">in/hr</span>
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-[#F4F6FA] dark:bg-[#0B0F17]/75 border border-[#E6ECF5] dark:border-[#1E293B] p-3.5 sm:p-4">
+            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              Est. {stormSummary.interval} Accum
+            </div>
+            <div className="mt-1 flex items-baseline gap-1.5">
+              <span className="text-2xl sm:text-3xl font-mono-tabular font-bold text-emerald-600 dark:text-emerald-400">
+                {calibratedRainIn.toFixed(2)}
+              </span>
+              <span className="text-xs font-mono text-slate-500 dark:text-slate-400">in</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-3 pt-2.5 border-t border-[#E6ECF5] dark:border-[#1E293B] flex flex-wrap items-center justify-between gap-2 text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
+          <span>
+            Raw: {rawRateInHr.toFixed(2)} in/hr • {rawAccumIn.toFixed(2)} in (
+            {accumDeltaIn >= 0 ? '+' : ''}
+            {accumDeltaIn.toFixed(2)} in)
+          </span>
+          <span className="text-[11px]">
+            12h Raw: {stormSummary.rainAccum12HrIn.toFixed(2)} in
+          </span>
+        </div>
+      </div>
+
+      {/* 2. Upgraded Precipitation Type & Phase Analysis Card */}
+      <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-2.5">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-sky-500/12 border border-sky-500/25 flex items-center justify-center shrink-0 mt-0.5">
+              {phaseAnalysis.isWintryPotential ? (
+                <Snowflake className="w-4 h-4 text-sky-500" />
+              ) : (
+                <Thermometer className="w-4 h-4 text-sky-500" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Precipitation Type &amp; Phase Analysis
+                </h3>
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${phaseStatusPillClass}`}
+                >
+                  {phaseStatusPillText}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {phaseAnalysis.rationale}
+              </p>
+            </div>
+          </div>
+
+          <span className="text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+            {formatWindowProfileLabel(stormSummary.interval)}
+          </span>
+        </div>
+
+        {/* 4-Column Metric Row: AIR TEMP | WET BULB | DEW POINT | COOLING ΔT */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <MiniMetric
+            label="AIR TEMP"
+            value={isLive ? `${telemetry.airTempF.toFixed(1)}°F` : '—'}
+          />
+          <MiniMetric
+            label="WET BULB"
+            value={isLive ? `${telemetry.wetBulbTempF.toFixed(1)}°F` : '—'}
+            accent={
+              isLive && telemetry.wetBulbTempF <= 33.5
+                ? 'text-sky-600 dark:text-sky-400'
+                : undefined
+            }
+          />
+          <MiniMetric
+            label="DEW POINT"
+            value={isLive ? `${telemetry.dewPointF.toFixed(1)}°F` : '—'}
+          />
+          <MiniMetric
+            label="COOLING ΔT"
+            value={isLive ? `${telemetry.deltaTF.toFixed(1)}°F` : '—'}
+            accent="text-indigo-600 dark:text-indigo-400"
+          />
+        </div>
+
+        {/* Cloud Base & Dew Point Spread Row */}
+        <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+            <span className="text-slate-500 dark:text-slate-400 font-medium">Cloud Base:</span>
+            <span className="font-mono-tabular font-bold text-slate-900 dark:text-slate-100">
+              {isLive && phaseAnalysis.cloudBaseFt != null
+                ? `~${phaseAnalysis.cloudBaseFt.toLocaleString()} ft`
+                : '—'}
             </span>
-            <span className="text-slate-400">·</span>
+            {isLive && (
+              <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
+                · Spread {phaseAnalysis.dewPointSpreadF.toFixed(1)}°F · {skyCover.label}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {isLive && phaseAnalysis.fogRisk && (
+              <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold border bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/35 whitespace-nowrap">
+                Ground Fog Risk
+              </span>
+            )}
             <span
-              className={
-                stormSummary.isValleyColdPool
-                  ? 'text-sky-600 dark:text-sky-400'
-                  : 'text-slate-500 dark:text-slate-400'
-              }
+              className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${cloudBasePill.toneClass}`}
             >
-              Cold Pool: {stormSummary.isValleyColdPool ? 'Active' : siteCalibration.valleyColdPool.enabled ? 'Monitoring' : 'Off'}
+              {cloudBasePill.label}
             </span>
           </div>
         </div>
 
-        {/* Barometric Pressure & Storm Wind/Rain */}
+        {/* Bordered PHASE SHIFT & TRANSITION FORECAST Callout Box */}
+        <div
+          className={`rounded-xl border p-3.5 ${
+            isPhaseWarningTone
+              ? 'border-amber-500/40 bg-amber-500/8 dark:bg-amber-950/25'
+              : 'border-sky-500/30 bg-sky-500/6 dark:bg-sky-950/20'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+            <span
+              className={`text-[10.5px] font-mono font-bold uppercase tracking-wider ${
+                isPhaseWarningTone
+                  ? 'text-amber-700 dark:text-amber-300'
+                  : 'text-sky-700 dark:text-sky-300'
+              }`}
+            >
+              PHASE SHIFT &amp; TRANSITION FORECAST
+            </span>
+            <span className="text-[10.5px] font-mono text-slate-500 dark:text-slate-400">
+              {isLive ? phaseAnalysis.coolingRegimeLabel : 'Standby'} · Surface:{' '}
+              {phaseAnalysis.surfaceHazard === SurfaceHazardRisk.NONE
+                ? phaseAnalysis.fogRisk
+                  ? 'Fog Risk'
+                  : 'Clear'
+                : surfaceHazardCompactLabel(phaseAnalysis.surfaceHazard)}
+            </span>
+          </div>
+          <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-200">
+            {phaseTransitionNarrative}
+          </p>
+        </div>
+      </div>
+
+      {/* 3. Active Storm Alert Quick-Control Card */}
+      <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
+                gustTriggered || lightningTriggered
+                  ? 'bg-rose-500/15 border-rose-500/40 text-rose-500'
+                  : alertsEnabled
+                  ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-500'
+                  : 'bg-slate-500/10 border-slate-300 dark:border-slate-700 text-slate-400'
+              }`}
+            >
+              {alertsEnabled ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Active Storm Alert
+                </h3>
+                <span
+                  className={`text-[10.5px] font-mono font-bold ${
+                    gustTriggered || lightningTriggered
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : alertsEnabled
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  {gustTriggered || lightningTriggered
+                    ? 'TRIGGERED'
+                    : alertsEnabled
+                    ? 'ARMED'
+                    : 'DISARMED'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Synced with{' '}
+                <button
+                  type="button"
+                  onClick={onOpenWindAlerts}
+                  className="text-sky-600 dark:text-sky-400 hover:underline font-medium cursor-pointer"
+                >
+                  Wind Alerts tab
+                </button>{' '}
+                · Lightning ≤ {lightningAlertDistanceMi.toFixed(0)} mi
+              </p>
+            </div>
+          </div>
+
+          {/* On/Off Toggle Switch */}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={alertsEnabled}
+            aria-label="Toggle Active Storm Alert"
+            onClick={() => onToggleAlerts(!alertsEnabled)}
+            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+              alertsEnabled ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-700'
+            }`}
+          >
+            <span
+              className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                alertsEnabled ? 'translate-x-6' : 'translate-x-1'
+              }`}
+            />
+          </button>
+        </div>
+
+        {/* Inline Peak Gust Alert Stepper (- / XX mph / +) */}
+        <div className="mt-3.5 pt-3.5 border-t border-[#E6ECF5] dark:border-[#1E293B] flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+              Peak Gust Alert
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              Triggers in-app banner &amp; push alert on live gust threshold
+            </div>
+          </div>
+
+          <div className="inline-flex items-center gap-1 rounded-full bg-[#EEF2F7] dark:bg-[#0B0F17] border border-[#DCE3EE] dark:border-[#1E293B] p-1">
+            <button
+              type="button"
+              onClick={() => stepGustThreshold(-1)}
+              disabled={gustThresholdMph <= 10}
+              aria-label="Decrease peak gust alert threshold"
+              className="w-7 h-7 rounded-full flex items-center justify-center bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] text-slate-700 dark:text-slate-200 hover:border-sky-500 disabled:opacity-40 transition-colors cursor-pointer"
+            >
+              <Minus className="w-3.5 h-3.5" />
+            </button>
+            <span className="min-w-[74px] text-center font-mono-tabular text-xs font-bold text-slate-900 dark:text-slate-100 px-2">
+              {formatWindValue(gustThresholdMph, windUnit, 0)} {uLabel}
+            </span>
+            <button
+              type="button"
+              onClick={() => stepGustThreshold(1)}
+              disabled={gustThresholdMph >= 75}
+              aria-label="Increase peak gust alert threshold"
+              className="w-7 h-7 rounded-full flex items-center justify-center bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] text-slate-700 dark:text-slate-200 hover:border-sky-500 disabled:opacity-40 transition-colors cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Barometer & Storm Totals + Lightning Strike Radar */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Barometric Pressure & Storm Wind Totals */}
         <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Gauge className="w-4 h-4 text-indigo-500" />
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Barometer &amp; Storm Totals
+                  Barometer &amp; Storm Wind Totals
                 </h3>
               </div>
               <span
@@ -264,8 +620,8 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
 
             <div className="grid grid-cols-2 gap-2.5 mt-4">
               <MiniMetric
-                label="Sea-Level Pressure"
-                value={telemetry.isVerifiedLive ? `${telemetry.pressureInHg.toFixed(2)} inHg` : '—'}
+                label="Barometric Pressure"
+                value={isLive ? `${telemetry.pressureInHg.toFixed(2)} inHg` : '—'}
               />
               <MiniMetric
                 label="3h Pressure Δ"
@@ -298,26 +654,48 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
                 }
                 accent="text-sky-600 dark:text-sky-400"
               />
-              <MiniMetric
-                label={`Rain (${stormSummary.interval})`}
-                value={`${stormSummary.rainAccumIn.toFixed(2)} in`}
-              />
-              <MiniMetric
-                label="Calibrated Event"
-                value={`${calibratedRainIn.toFixed(2)} in`}
-                accent="text-emerald-600 dark:text-emerald-400"
-              />
+            </div>
+            {/* Cold Front & Air-Mass Boundary Detector Readout */}
+            <div className="mt-3 rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-3 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Air-Mass &amp; Cold Front Detector ({stormSummary.interval})
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold border whitespace-nowrap ${frontalBadgeClass}`}
+                >
+                  {frontal.label}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono-tabular text-slate-600 dark:text-slate-300">
+                <span>
+                  Shift:{' '}
+                  {frontal.windShiftType === 'steady'
+                    ? `Steady (${frontal.toCardinal})`
+                    : `${frontal.windShiftType === 'veering' ? 'Veering' : 'Backing'} ${Math.abs(frontal.windShiftDeg)}° (${frontal.fromCardinal}→${frontal.toCardinal})`}
+                </span>
+                <span>
+                  ΔTd: {frontal.dewPointDeltaF >= 0 ? '+' : ''}
+                  {frontal.dewPointDeltaF.toFixed(1)}°F
+                </span>
+                <span>
+                  Rate: {frontal.pressureRateInHgHr >= 0 ? '+' : ''}
+                  {frontal.pressureRateInHgHr.toFixed(3)} inHg/hr
+                </span>
+              </div>
+              <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                {frontal.summary}
+              </p>
             </div>
           </div>
 
           <div className="mt-4 pt-3 border-t border-[#E6ECF5] dark:border-[#1E293B] flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
             <span className="inline-flex items-center gap-1">
-              <CloudRain className="w-3.5 h-3.5 text-sky-500" />
-              Live Rate: {stormSummary.liveRainRateInHr.toFixed(2)} in/hr
-            </span>
-            <span className="inline-flex items-center gap-1">
               <Wind className="w-3.5 h-3.5 text-slate-400" />
-              Temp Δ: {stormSummary.tempDeltaF >= 0 ? '+' : ''}
+              Mean Wind: {stormSummary.windPoints.length > 0 ? `${formatWindValue(stormSummary.avgWindMph, windUnit)} ${uLabel}` : '—'}
+            </span>
+            <span className="font-mono-tabular">
+              Temp Δ ({stormSummary.interval}): {stormSummary.tempDeltaF >= 0 ? '+' : ''}
               {stormSummary.tempDeltaF.toFixed(1)}°F
             </span>
           </div>
@@ -391,7 +769,7 @@ const MiniMetric: React.FC<{ label: string; value: string; accent?: string }> = 
   value,
   accent,
 }) => (
-  <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-2.5">
+  <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-2.5 sm:p-3">
     <div className="text-[10px] text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">
       {label}
     </div>

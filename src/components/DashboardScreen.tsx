@@ -13,7 +13,9 @@ import {
 } from 'lucide-react';
 import {
   BatteryHealthStatus,
+  CoolingRegime,
   DistributionBin,
+  FrontalRegime,
   HistoryPoint,
   LiveWindTick,
   RollingWindWindow,
@@ -173,11 +175,13 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         isHapticPrecipOnsetActive: stormSummary.isHapticPrecipOnsetActive,
         isDewPointSpreadNarrowing: stormSummary.isDewPointSpreadNarrowing,
         isValleyColdPool: stormSummary.isValleyColdPool,
-        windDirectionDeg: telemetry.windDirectionDeg,
+        isColdAirAdvection: stormSummary.isColdAirAdvection,
+        frontalBoundary: stormSummary.frontalBoundary,
+        windDirectionDeg: liveTick.lastUpdatedMs > 0 ? liveTick.directionDeg : telemetry.windDirectionDeg,
         pressureDelta3HrInHg: stormSummary.pressureDelta3HrInHg,
         siteCalibration,
       }),
-    [telemetry, stormSummary, dashboardRain12HrIn, siteCalibration]
+    [telemetry, liveTick.lastUpdatedMs, liveTick.directionDeg, stormSummary, dashboardRain12HrIn, siteCalibration]
   );
 
   const skyCover = useMemo(
@@ -234,18 +238,20 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     });
   }, [recentSamples, isCompass10mMode, openTerrainTrim, siteCalibration]);
 
-  // Right column sensor derivations
+  // Right column sensor derivations (using live 3s rapid direction for instant 10m sector shifts)
+  const activeWindDirDeg =
+    liveTick.lastUpdatedMs > 0 ? liveTick.directionDeg : telemetry.windDirectionDeg;
   const estOpenSustainedMph = useMemo(
     () =>
       estimateOpenTerrainWind(
         telemetry.windAvg1mMph,
         telemetry.windGustMph,
-        telemetry.windDirectionDeg,
+        activeWindDirDeg,
         openTerrainTrim,
         siteCalibration,
         true
       ).estSustainedMph,
-    [telemetry, openTerrainTrim, siteCalibration]
+    [telemetry.windAvg1mMph, telemetry.windGustMph, activeWindDirDeg, openTerrainTrim, siteCalibration]
   );
 
   const thermalIndex = useMemo(
@@ -303,11 +309,20 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       : 'Feels Like Index';
 
   const thermalFrac = Math.min(0.98, Math.max(0.02, thermalIndex.indexTempF / 105));
-  const coldRegimeLabel = stormSummary.isValleyColdPool
-    ? 'Valley Cold Pool'
-    : stormSummary.isColdAirAdvection
-    ? 'Cold Air Advection'
-    : null;
+  const coldRegimeLabel =
+    phaseAnalysis.coolingRegime === CoolingRegime.SATURATED_EVAPORATIVE
+      ? 'Saturated / Evap. Cooling'
+      : stormSummary.frontalBoundary.regime === FrontalRegime.ACTIVE_STORM_FRONT
+      ? 'Active Storm Front'
+      : stormSummary.frontalBoundary.regime === FrontalRegime.QUIET_FRONTAL_SHIFT
+      ? 'Quiet Frontal Shift'
+      : stormSummary.isValleyColdPool
+      ? `Valley Cold Pool (-${phaseAnalysis.basinCoolingOffsetF.toFixed(1)}°F)`
+      : stormSummary.isColdAirAdvection
+      ? 'Cold Air Advection'
+      : phaseAnalysis.fogRisk
+      ? 'Ground Fog Risk'
+      : null;
 
   const uLabel = windUnitLabel(windUnit);
 

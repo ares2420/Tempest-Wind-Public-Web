@@ -66,9 +66,9 @@ export const MACRO_TERRAIN_META: Record<MacroTerrainType, MacroTerrainMeta> = {
     fallbackReliefSlope: 0.055,
   },
   [MacroTerrainType.VALLEY_HOLLOW]: {
-    label: 'Valley / Hollow',
-    shortLabel: 'Valley',
-    roughnessLengthM: 0.045,
+    label: 'Exposed Ridge / Hilltop',
+    shortLabel: 'Hilltop / Ridge',
+    roughnessLengthM: 0.03,
     fallbackReliefSlope: 0.025,
   },
 };
@@ -166,6 +166,8 @@ export function defaultSectorCalibration(): SectorSiteCalibration {
     manualMultiplierOverride: null,
     gpsElevationDelta1KmM: null,
     gpsElevationDelta2KmM: null,
+    gpsElevationDelta3KmM: null,
+    osmObstructionSummary: null,
   };
 }
 
@@ -226,26 +228,51 @@ export const DynamicWindExposurePhysics = {
   },
 
   effectiveUpwindSlope(sector: SectorSiteCalibration): number {
-    const d1 = sector.gpsElevationDelta1KmM != null && Number.isFinite(sector.gpsElevationDelta1KmM) ? sector.gpsElevationDelta1KmM : null;
-    const d2 = sector.gpsElevationDelta2KmM != null && Number.isFinite(sector.gpsElevationDelta2KmM) ? sector.gpsElevationDelta2KmM : null;
-    if (d1 !== null || d2 !== null) {
+    const d1 =
+      sector.gpsElevationDelta1KmM != null && Number.isFinite(sector.gpsElevationDelta1KmM)
+        ? sector.gpsElevationDelta1KmM
+        : null;
+    const d3 =
+      sector.gpsElevationDelta3KmM != null && Number.isFinite(sector.gpsElevationDelta3KmM)
+        ? sector.gpsElevationDelta3KmM
+        : null;
+    const d2 =
+      sector.gpsElevationDelta2KmM != null && Number.isFinite(sector.gpsElevationDelta2KmM)
+        ? sector.gpsElevationDelta2KmM
+        : null;
+    if (d1 !== null || d3 !== null || d2 !== null) {
       const s1 = Math.max(0, (d1 ?? 0) / 1000.0);
-      const s2 = Math.max(0, (d2 ?? 0) / 2000.0);
-      return clamp(Math.max(s1, s2), 0.0, 0.30);
+      const sOuter =
+        d3 !== null ? Math.max(0, d3 / 3000.0) : Math.max(0, (d2 ?? 0) / 2000.0);
+      return clamp(Math.max(s1, sOuter), 0.0, 0.30);
     }
-    if (sector.macroTerrain === MacroTerrainType.ROLLING_HILLS || sector.macroTerrain === MacroTerrainType.MOUNTAIN_RIDGE) {
+    if (
+      sector.macroTerrain === MacroTerrainType.ROLLING_HILLS ||
+      sector.macroTerrain === MacroTerrainType.MOUNTAIN_RIDGE
+    ) {
       return MACRO_TERRAIN_META[sector.macroTerrain].fallbackReliefSlope;
     }
     return 0.0;
   },
 
   effectiveValleyDropSlope(sector: SectorSiteCalibration): number {
-    const d1 = sector.gpsElevationDelta1KmM != null && Number.isFinite(sector.gpsElevationDelta1KmM) ? sector.gpsElevationDelta1KmM : null;
-    const d2 = sector.gpsElevationDelta2KmM != null && Number.isFinite(sector.gpsElevationDelta2KmM) ? sector.gpsElevationDelta2KmM : null;
-    if (d1 !== null || d2 !== null) {
+    const d1 =
+      sector.gpsElevationDelta1KmM != null && Number.isFinite(sector.gpsElevationDelta1KmM)
+        ? sector.gpsElevationDelta1KmM
+        : null;
+    const d3 =
+      sector.gpsElevationDelta3KmM != null && Number.isFinite(sector.gpsElevationDelta3KmM)
+        ? sector.gpsElevationDelta3KmM
+        : null;
+    const d2 =
+      sector.gpsElevationDelta2KmM != null && Number.isFinite(sector.gpsElevationDelta2KmM)
+        ? sector.gpsElevationDelta2KmM
+        : null;
+    if (d1 !== null || d3 !== null || d2 !== null) {
       const v1 = Math.max(0, -(d1 ?? 0) / 1000.0);
-      const v2 = Math.max(0, -(d2 ?? 0) / 2000.0);
-      return clamp(Math.max(v1, v2), 0.0, 0.25);
+      const vOuter =
+        d3 !== null ? Math.max(0, -d3 / 3000.0) : Math.max(0, -(d2 ?? 0) / 2000.0);
+      return clamp(Math.max(v1, vOuter), 0.0, 0.25);
     }
     return sector.macroTerrain === MacroTerrainType.VALLEY_HOLLOW
       ? MACRO_TERRAIN_META[sector.macroTerrain].fallbackReliefSlope
@@ -266,8 +293,9 @@ export const DynamicWindExposurePhysics = {
         return 1.0 + clamp(2.0 * slope, 0.06, 0.32);
       }
       case MacroTerrainType.VALLEY_HOLLOW: {
+        // Exposed ridge / hilltop crest overlooking lower terrain: mild speed-up reduction toward open flat 10m
         const drop = Math.max(this.effectiveValleyDropSlope(sector), meta.fallbackReliefSlope * 0.5);
-        return 1.0 + clamp(0.65 * drop, 0.01, 0.08);
+        return 1.0 - clamp(0.45 * drop, 0.01, 0.10);
       }
     }
   },

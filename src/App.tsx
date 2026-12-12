@@ -176,6 +176,29 @@ export default function App() {
     weatherFlowClient.setStationElevationMeters(elevationMeters);
   }, [elevationMeters]);
 
+  // Immediately rotate cached/live wind directions when user adjusts True North Offset in Settings
+  const prevTrueNorthOffsetRef = useRef(preferences.siteCalibration.trueNorthOffsetDeg);
+  useEffect(() => {
+    const nextOffset = preferences.siteCalibration.trueNorthOffsetDeg;
+    const delta = nextOffset - prevTrueNorthOffsetRef.current;
+    if (delta === 0) return;
+    prevTrueNorthOffsetRef.current = nextOffset;
+    const shiftDeg = (deg: number) => (((deg + delta) % 360) + 360) % 360;
+
+    setLiveTick((prev) =>
+      prev.lastUpdatedMs > 0 ? { ...prev, directionDeg: shiftDeg(prev.directionDeg) } : prev
+    );
+    setTelemetry((prev) =>
+      prev.isVerifiedLive ? { ...prev, windDirectionDeg: shiftDeg(prev.windDirectionDeg) } : prev
+    );
+    setRecentSamples((prev) =>
+      prev.length > 0 ? prev.map((s) => ({ ...s, directionDeg: shiftDeg(s.directionDeg) })) : prev
+    );
+    setObservations24h((prev) =>
+      prev.length > 0 ? prev.map((o) => ({ ...o, directionDeg: shiftDeg(o.directionDeg) })) : prev
+    );
+  }, [preferences.siteCalibration.trueNorthOffsetDeg]);
+
   // Hydrate initial 24h raw device obs_st observations + connect live WebSocket (zero NearCast / station endpoints)
   useEffect(() => {
     if (!isConfigured || !stationId || !deviceId) {
@@ -853,6 +876,13 @@ export default function App() {
             stormSummary={stormSummary}
             isPressureFallWatchActive={isPressureFallWatchActive}
             onSelectInterval={setStormInterval}
+            onToggleAlerts={(enabled) =>
+              updatePreferences((prev) => ({ ...prev, alertsEnabled: enabled }))
+            }
+            onUpdateGustThreshold={(thresholdMph) =>
+              updatePreferences((prev) => ({ ...prev, gustThresholdMph: thresholdMph }))
+            }
+            onOpenWindAlerts={() => setActiveTab('alerts')}
           />
         )}
 

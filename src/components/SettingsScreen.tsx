@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Bell,
   Check,
+  CheckCircle2,
   Compass,
   Eye,
   EyeOff,
@@ -16,12 +17,15 @@ import {
   CompassSector8,
   DEFAULT_SITE_CALIBRATION,
   SectorSiteCalibration,
+  SiteCalibrationConfig,
   StationConnectionConfig,
   TempestPreferences,
   WindUnit,
 } from '../engine/types';
 import {
   computeAglHeightMultiplier,
+  getMountainRidgeSectors,
+  getValleyHollowSectors,
   MAX_TRUE_NORTH_OFFSET_DEG,
   MIN_TRUE_NORTH_OFFSET_DEG,
   VALLEY_COLD_POOL_BOUNDS,
@@ -71,7 +75,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [discoverSuccess, setDiscoverSuccess] = useState<string | null>(null);
 
   const [isCalibratingGps, setIsCalibratingGps] = useState(false);
-  const [preserveObstructions, setPreserveObstructions] = useState(true);
+  const [preserveObstructions, setPreserveObstructions] = useState(false);
   const [gpsOutcome, setGpsOutcome] = useState<TopographicCalibrationOutcome | null>(null);
   const [gpsError, setGpsError] = useState<string | null>(null);
 
@@ -84,6 +88,37 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       ...prev,
       stationConnection: { ...prev.stationConnection, ...partial },
     }));
+  };
+
+  const runGpsCalibrationForStation = async (
+    targetStation: StationConnectionConfig,
+    baseCalibration: SiteCalibrationConfig,
+    keepManualObstructions: boolean
+  ) => {
+    setIsCalibratingGps(true);
+    setGpsError(null);
+    try {
+      const outcome = await fetchAndComputeGpsCalibration({
+        stationConnection: targetStation,
+        existingCalibration: baseCalibration,
+        preserveLocalObstructions: keepManualObstructions,
+      });
+      setGpsOutcome(outcome);
+      onUpdatePreferences((prev) => ({
+        ...prev,
+        stationConnection: {
+          ...prev.stationConnection,
+          elevationMeters:
+            prev.stationConnection.elevationMeters ??
+            Math.round(outcome.stationElevationMeters * 10) / 10,
+        },
+        siteCalibration: outcome.updatedConfig,
+      }));
+    } catch (err) {
+      setGpsError(err instanceof Error ? err.message : 'GPS terrain calibration failed.');
+    } finally {
+      setIsCalibratingGps(false);
+    }
   };
 
   const handleDiscoverStation = async () => {
@@ -107,6 +142,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       }
       setDiscoveredList(stations);
       const chosen = stations[0];
+      const nextBaseCalibration: SiteCalibrationConfig = {
+        ...siteCalibration,
+        sensorAglMeters: chosen.sensorAglMeters ?? siteCalibration.sensorAglMeters,
+        stationElevationMeters: chosen.elevationMeters ?? siteCalibration.stationElevationMeters,
+      };
       onUpdatePreferences((prev) => ({
         ...prev,
         personalAccessToken: cleanedToken,
@@ -114,10 +154,20 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         siteCalibration: {
           ...prev.siteCalibration,
           sensorAglMeters: chosen.sensorAglMeters ?? prev.siteCalibration.sensorAglMeters,
-          stationElevationMeters: chosen.elevationMeters ?? prev.siteCalibration.stationElevationMeters,
+          stationElevationMeters:
+            chosen.elevationMeters ?? prev.siteCalibration.stationElevationMeters,
         },
       }));
-      setDiscoverSuccess(`Connected to ${chosen.stationName} (Station ${chosen.stationId}, Device ${chosen.deviceId}).`);
+      setDiscoverSuccess(
+        `Connected to ${chosen.stationName} (Station ${chosen.stationId}, Device ${chosen.deviceId}).`
+      );
+      setIsDiscovering(false);
+
+      // Automatically trigger GPS Topographic & 200m OSM Map Feature Calibration
+      if (chosen.latitudeDeg != null && chosen.longitudeDeg != null) {
+        await runGpsCalibrationForStation(chosen, nextBaseCalibration, false);
+      }
+      return;
     } catch (err) {
       setDiscoverError(extractReadableErrorMessage(err));
     } finally {
@@ -125,25 +175,37 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     }
   };
 
-  const handleRunGpsCalibration = async () => {
-    setIsCalibratingGps(true);
-    setGpsError(null);
-    try {
-      const outcome = await fetchAndComputeGpsCalibration({
-        stationConnection,
-        existingCalibration: siteCalibration,
-        preserveLocalObstructions: preserveObstructions,
-      });
-      setGpsOutcome(outcome);
-      onUpdatePreferences((prev) => ({
-        ...prev,
-        siteCalibration: outcome.updatedConfig,
-      }));
-    } catch (err) {
-      setGpsError(err instanceof Error ? err.message : 'GPS terrain calibration failed.');
-    } finally {
-      setIsCalibratingGps(false);
+  const handleSelectDiscoveredStation = async (st: StationConnectionConfig) => {
+    const nextBaseCalibration: SiteCalibrationConfig = {
+      ...siteCalibration,
+      sensorAglMeters: st.sensorAglMeters ?? siteCalibration.sensorAglMeters,
+      stationElevationMeters: st.elevationMeters ?? siteCalibration.stationElevationMeters,
+    };
+    onUpdatePreferences((prev) => ({
+      ...prev,
+      stationConnection: st,
+      siteCalibration: {
+        ...prev.siteCalibration,
+        sensorAglMeters: st.sensorAglMeters ?? prev.siteCalibration.sensorAglMeters,
+        stationElevationMeters: st.elevationMeters ?? prev.siteCalibration.stationElevationMeters,
+      },
+    }));
+    setDiscoverSuccess(
+      `Switched to ${st.stationName} (Station ${st.stationId}, Device ${st.deviceId}).`
+    );
+    if (st.latitudeDeg != null && st.longitudeDeg != null) {
+      await runGpsCalibrationForStation(st, nextBaseCalibration, false);
     }
+  };
+
+  const handleRunGpsCalibration = async () => {
+    const mergedStation: StationConnectionConfig = {
+      ...stationConnection,
+      elevationMeters:
+        stationConnection.elevationMeters ?? siteCalibration.stationElevationMeters,
+      sensorAglMeters: siteCalibration.sensorAglMeters ?? stationConnection.sensorAglMeters,
+    };
+    await runGpsCalibrationForStation(mergedStation, siteCalibration, preserveObstructions);
   };
 
   const handleSectorUpdate = (sector: CompassSector8, updated: SectorSiteCalibration) => {
@@ -274,12 +336,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   <button
                     key={st.stationId}
                     type="button"
-                    onClick={() =>
-                      onUpdatePreferences((prev) => ({
-                        ...prev,
-                        stationConnection: st,
-                      }))
-                    }
+                    onClick={() => handleSelectDiscoveredStation(st)}
                     className={`px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
                       active
                         ? 'bg-sky-500/15 border-sky-500 text-sky-700 dark:text-sky-300'
@@ -295,7 +352,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         )}
 
         {/* Station Metadata Fields (All blank by default) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-2 border-t border-[#E6ECF5] dark:border-[#1E293B]">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-[#E6ECF5] dark:border-[#1E293B]">
           <FieldInput
             label="Station Name"
             value={stationConnection.stationName}
@@ -344,21 +401,61 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               updateStation({ longitudeDeg: n != null && Number.isFinite(n) ? n : null });
             }}
           />
+          <FieldInput
+            label="Station Elevation (m)"
+            value={
+              stationConnection.elevationMeters != null
+                ? String(stationConnection.elevationMeters)
+                : siteCalibration.stationElevationMeters != null
+                ? String(siteCalibration.stationElevationMeters)
+                : ''
+            }
+            placeholder="Auto from WeatherFlow / DEM"
+            onChange={(v) => {
+              const n = v.trim() === '' ? null : Number(v);
+              const valid = n != null && Number.isFinite(n) ? n : null;
+              onUpdatePreferences((prev) => ({
+                ...prev,
+                stationConnection: { ...prev.stationConnection, elevationMeters: valid },
+                siteCalibration: { ...prev.siteCalibration, stationElevationMeters: valid },
+              }));
+            }}
+          />
+          <FieldInput
+            label="Mounting Height AGL (m)"
+            value={
+              siteCalibration.sensorAglMeters != null
+                ? String(siteCalibration.sensorAglMeters)
+                : stationConnection.sensorAglMeters != null
+                ? String(stationConnection.sensorAglMeters)
+                : ''
+            }
+            placeholder="Auto from Tempest device agl"
+            onChange={(v) => {
+              const n = v.trim() === '' ? null : Number(v);
+              const valid = n != null && Number.isFinite(n) ? n : null;
+              onUpdatePreferences((prev) => ({
+                ...prev,
+                stationConnection: { ...prev.stationConnection, sensorAglMeters: valid },
+                siteCalibration: { ...prev.siteCalibration, sensorAglMeters: valid },
+              }));
+            }}
+          />
         </div>
       </section>
 
-      {/* SECTION 2: GPS Topographic Auto-Calibration (Open-Meteo Elevation API) */}
+      {/* SECTION 2: GPS Topographic & Map Feature Auto-Calibration */}
       <section className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
               <Mountain className="w-4 h-4 text-emerald-500" />
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                GPS Terrain Auto-Calibration (Open-Meteo Elevation API)
+                GPS Topographic &amp; Map Feature Auto-Calibration
               </h2>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Samples 17 elevation coordinates (station + 8 compass sectors at 1 km &amp; 2 km radii) to classify ridges, valleys, and auto-configure Valley Cold Pool detection.
+              Scans 17 Open-Meteo elevation points (station + 8 compass sectors at 1.0 km &amp; 3.0 km) plus OpenStreetMap buildings &amp; woods within 200 m to configure macro terrain, local obstructions, and Valley Cold Pool detection automatically.
             </p>
           </div>
 
@@ -373,7 +470,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             ) : (
               <MapPin className="w-3.5 h-3.5" />
             )}
-            Auto-Calibrate from GPS
+            {isCalibratingGps
+              ? 'Scanning Terrain & Map...'
+              : siteCalibration.gpsAutoCalibrated
+              ? 'Re-run GPS Auto-Calibration'
+              : 'Run GPS Auto-Calibration'}
           </button>
         </div>
 
@@ -384,47 +485,123 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             onChange={(e) => setPreserveObstructions(e.target.checked)}
             className="rounded border-slate-400 accent-sky-500"
           />
-          Preserve my manual local obstructions (trees/roofline) during GPS recalibration
+          Preserve my manual local obstructions (skip OSM 200 m building/tree overwrite)
         </label>
 
-        {gpsError && <p className="text-xs text-rose-600 dark:text-rose-400">{gpsError}</p>}
-
-        {(siteCalibration.gpsAutoCalibrated || gpsOutcome) && (
-          <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/75 border border-[#E6ECF5] dark:border-[#1E293B] p-3.5 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-slate-500">Station Elev</div>
-              <div className="font-mono-tabular font-bold text-slate-900 dark:text-slate-100 mt-0.5">
-                {siteCalibration.stationElevationMeters != null
-                  ? `${siteCalibration.stationElevationMeters.toFixed(1)} m`
-                  : '—'}
-              </div>
-            </div>
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-slate-500">Max Ridge Relief</div>
-              <div className="font-mono-tabular font-bold text-amber-600 dark:text-amber-400 mt-0.5">
-                {siteCalibration.detectedMaxRidgeReliefMeters != null
-                  ? `+${siteCalibration.detectedMaxRidgeReliefMeters.toFixed(1)} m`
-                  : '—'}
-              </div>
-            </div>
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-slate-500">Cold Pool Auto</div>
-              <div className="font-mono-tabular font-bold text-sky-600 dark:text-sky-400 mt-0.5">
-                {siteCalibration.valleyColdPool.enabled
-                  ? `Enabled (${siteCalibration.valleyColdPool.elevationOffsetFt} ft)`
-                  : 'Disabled'}
-              </div>
-            </div>
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-slate-500">Ridges Detected</div>
-              <div className="font-mono-tabular font-semibold text-slate-800 dark:text-slate-200 mt-0.5">
-                {gpsOutcome
-                  ? gpsOutcome.detectedRidgeSectors.join(', ') || 'None'
-                  : 'Calibrated'}
-              </div>
-            </div>
+        {gpsError && (
+          <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300">
+            {gpsError}
           </div>
         )}
+
+        {(siteCalibration.gpsAutoCalibrated || gpsOutcome) && (() => {
+          const ridgeSectors = gpsOutcome
+            ? gpsOutcome.detectedRidgeSectors
+            : getMountainRidgeSectors(siteCalibration);
+          const hilltopSectors = gpsOutcome
+            ? gpsOutcome.detectedHilltopSectors
+            : getValleyHollowSectors(siteCalibration);
+          const bannerText =
+            gpsOutcome?.summaryBanner ??
+            siteCalibration.gpsLastScanSummary ??
+            `GPS Terrain Scan Complete • ${
+              siteCalibration.valleyColdPool.enabled
+                ? `Valley Basin Detected (+${Math.round(siteCalibration.detectedMaxRidgeReliefMeters ?? 0)}m relief)`
+                : 'Terrain Profile Calibrated'
+            }`;
+          const scannedAtLabel = siteCalibration.gpsAutoCalibratedAtMs
+            ? new Date(siteCalibration.gpsAutoCalibratedAtMs).toLocaleString([], {
+                month: 'short',
+                day: 'numeric',
+                hour: 'numeric',
+                minute: '2-digit',
+              })
+            : null;
+          const mapIncluded = gpsOutcome?.mapScanIncluded ?? siteCalibration.gpsMapScanIncluded;
+
+          return (
+            <div className="space-y-3">
+              {/* Timestamped Status Banner */}
+              <div className="rounded-xl bg-emerald-500/10 dark:bg-emerald-500/12 border border-emerald-500/30 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-start gap-2 min-w-0">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-emerald-900 dark:text-emerald-200 leading-snug">
+                      {bannerText}
+                    </div>
+                    <div className="text-[11px] text-emerald-700/90 dark:text-emerald-300/80 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      {mapIncluded ? (
+                        <span>
+                          OSM 200 m map scan included
+                          {gpsOutcome
+                            ? ` (${gpsOutcome.osmBuildingsDetected} buildings, ${gpsOutcome.osmWoodsDetected} wooded features)`
+                            : ''}
+                        </span>
+                      ) : (
+                        <span>
+                          Terrain-only calibration
+                          {gpsOutcome?.mapFallbackReason ? ` (${gpsOutcome.mapFallbackReason})` : ''}
+                        </span>
+                      )}
+                      {scannedAtLabel && <span>• Scanned {scannedAtLabel}</span>}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* 4-Column Topographic Summary Strip */}
+              <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/75 border border-[#E6ECF5] dark:border-[#1E293B] p-3.5 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div>
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500">Station Elev</div>
+                  <div className="font-mono-tabular font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                    {siteCalibration.stationElevationMeters != null
+                      ? `${siteCalibration.stationElevationMeters.toFixed(1)} m (${Math.round(
+                          siteCalibration.stationElevationMeters * 3.28084
+                        )} ft)`
+                      : '—'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                    3 km Ridge Relief
+                  </div>
+                  <div className="font-mono-tabular font-bold text-amber-600 dark:text-amber-400 mt-0.5">
+                    {siteCalibration.detectedMaxRidgeReliefMeters != null
+                      ? `+${siteCalibration.detectedMaxRidgeReliefMeters.toFixed(1)} m max`
+                      : '—'}
+                    {siteCalibration.detectedAvgRidgeReliefMeters != null && (
+                      <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400 ml-1">
+                        (avg +{siteCalibration.detectedAvgRidgeReliefMeters.toFixed(0)}m)
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                    Valley Cold Pool
+                  </div>
+                  <div className="font-mono-tabular font-bold text-sky-600 dark:text-sky-400 mt-0.5">
+                    {siteCalibration.valleyColdPool.enabled
+                      ? `ON (${siteCalibration.valleyColdPool.elevationOffsetFt} ft)`
+                      : 'OFF'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                    Ridges / Hilltops
+                  </div>
+                  <div className="font-mono-tabular font-semibold text-slate-800 dark:text-slate-200 mt-0.5">
+                    {ridgeSectors.length > 0
+                      ? `Ridges: ${ridgeSectors.join(', ')}`
+                      : hilltopSectors.length > 0
+                      ? `Hilltop drop: ${hilltopSectors.join(', ')}`
+                      : 'Open / Gentle'}
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </section>
 
       {/* SECTION 3: 8-Direction Site Compass */}
@@ -569,7 +746,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 Valley Cold Pool Detection
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Flags nocturnal drainage inversions &amp; freezing rain surface trapping when relief exceeds 25 m.
+                Flags nocturnal drainage inversions, frost risk, and freezing rain surface trapping when surrounding 3 km relief exceeds +20 m.
               </p>
             </div>
             <input

@@ -116,6 +116,37 @@ export enum StormConditionLevel {
   WARNING = 'WARNING',
 }
 
+export enum FrontalRegime {
+  NONE = 'NONE',
+  APPROACHING_FRONT = 'APPROACHING_FRONT',
+  QUIET_FRONTAL_SHIFT = 'QUIET_FRONTAL_SHIFT',
+  ACTIVE_STORM_FRONT = 'ACTIVE_STORM_FRONT',
+}
+
+export enum CoolingRegime {
+  MIXED_BOUNDARY = 'MIXED_BOUNDARY',
+  SATURATED_EVAPORATIVE = 'SATURATED_EVAPORATIVE',
+  VALLEY_COLD_POOL = 'VALLEY_COLD_POOL',
+  RADIATIONAL_COOLING = 'RADIATIONAL_COOLING',
+  COLD_AIR_ADVECTION = 'COLD_AIR_ADVECTION',
+}
+
+export interface FrontalBoundaryAnalysis {
+  regime: FrontalRegime;
+  label: string;
+  windShiftDeg: number;
+  windShiftType: 'veering' | 'backing' | 'steady';
+  fromCardinal: string;
+  toCardinal: string;
+  dewPointDeltaF: number;
+  pressureRateInHgHr: number;
+  pressureTroughDropInHg: number;
+  pressureReboundInHg: number;
+  hasFallThenRiseInflection: boolean;
+  gustSurgeMph: number;
+  summary: string;
+}
+
 export enum WindRoseMetric {
   SUSTAINED = 'SUSTAINED',
   GUST = 'GUST',
@@ -128,6 +159,8 @@ export interface SectorSiteCalibration {
   manualMultiplierOverride: number | null;
   gpsElevationDelta1KmM: number | null;
   gpsElevationDelta2KmM: number | null;
+  gpsElevationDelta3KmM?: number | null;
+  osmObstructionSummary?: string | null;
 }
 
 export interface ValleyColdPoolConfig {
@@ -143,9 +176,13 @@ export interface SiteCalibrationConfig {
   sensorAglMeters: number | null;
   stationElevationMeters: number | null;
   detectedMaxRidgeReliefMeters: number | null;
+  detectedAvgRidgeReliefMeters?: number | null;
   gpsAutoCalibrated: boolean;
   gpsAutoCalibratedStationId: number | null;
   gpsAutoCalibratedAtMs: number | null;
+  gpsLastScanSummary?: string | null;
+  gpsMapScanIncluded?: boolean;
+  gpsAdjustedSectorCount?: number;
   hasManualEdits: boolean;
   rainGaugeMultiplier: number;
   valleyColdPool: ValleyColdPoolConfig;
@@ -298,10 +335,14 @@ export interface StormTelemetrySummary {
   pressureDelta3HrInHg: number;
   tempDeltaF: number;
   dewPointDelta1HrF: number;
+  dewPointDeltaWindowF: number;
   isHapticPrecipOnsetActive: boolean;
+  isActiveHapticRain: boolean;
   isDewPointSpreadNarrowing: boolean;
   isValleyColdPool: boolean;
+  valleyBasinCoolingOffsetF: number;
   isColdAirAdvection: boolean;
+  frontalBoundary: FrontalBoundaryAnalysis;
   hasConfirmedLightning: boolean;
   lightningStrikeCount: number;
   closestStrikeMi: number | null;
@@ -327,10 +368,20 @@ export interface PrecipitationPhaseAnalysis {
   activePhase: PrecipitationPhase;
   label: string;
   shortLabel: string;
+  potentialPhaseLabel: string;
+  isWintryPotential: boolean;
+  isFreezingPotential: boolean;
+  coolingRegime: CoolingRegime;
+  coolingRegimeLabel: string;
+  dewPointSpreadF: number;
+  fogRisk: boolean;
+  basinReliefFt: number;
+  basinCoolingOffsetF: number;
   cloudBaseStatus: string;
   cloudBaseFt: number | null;
   surfaceHazard: SurfaceHazardRisk;
   rationale: string;
+  transitionForecast: string;
 }
 
 export interface InAppAlert {
@@ -356,9 +407,13 @@ export const DEFAULT_SITE_CALIBRATION: SiteCalibrationConfig = {
   sensorAglMeters: null,
   stationElevationMeters: null,
   detectedMaxRidgeReliefMeters: null,
+  detectedAvgRidgeReliefMeters: null,
   gpsAutoCalibrated: false,
   gpsAutoCalibratedStationId: null,
   gpsAutoCalibratedAtMs: null,
+  gpsLastScanSummary: null,
+  gpsMapScanIncluded: false,
+  gpsAdjustedSectorCount: 0,
   hasManualEdits: false,
   rainGaugeMultiplier: 1.0,
   valleyColdPool: { ...DEFAULT_VALLEY_COLD_POOL_CONFIG },
@@ -418,6 +473,22 @@ export const EMPTY_TELEMETRY: WindTelemetry = {
   isVerifiedLive: false,
 };
 
+export const EMPTY_FRONTAL_BOUNDARY: FrontalBoundaryAnalysis = {
+  regime: FrontalRegime.NONE,
+  label: 'Steady Air Mass',
+  windShiftDeg: 0,
+  windShiftType: 'steady',
+  fromCardinal: '—',
+  toCardinal: '—',
+  dewPointDeltaF: 0,
+  pressureRateInHgHr: 0,
+  pressureTroughDropInHg: 0,
+  pressureReboundInHg: 0,
+  hasFallThenRiseInflection: false,
+  gustSurgeMph: 0,
+  summary: 'Awaiting multi-hour observations to evaluate frontal shifts and barometric inflections.',
+};
+
 export const EMPTY_STORM_SUMMARY: StormTelemetrySummary = {
   interval: StormInterval.TWELVE_HOURS,
   windPoints: [],
@@ -432,10 +503,14 @@ export const EMPTY_STORM_SUMMARY: StormTelemetrySummary = {
   pressureDelta3HrInHg: 0,
   tempDeltaF: 0,
   dewPointDelta1HrF: 0,
+  dewPointDeltaWindowF: 0,
   isHapticPrecipOnsetActive: false,
+  isActiveHapticRain: false,
   isDewPointSpreadNarrowing: false,
   isValleyColdPool: false,
+  valleyBasinCoolingOffsetF: 0,
   isColdAirAdvection: false,
+  frontalBoundary: EMPTY_FRONTAL_BOUNDARY,
   hasConfirmedLightning: false,
   lightningStrikeCount: 0,
   closestStrikeMi: null,

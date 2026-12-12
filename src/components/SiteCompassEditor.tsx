@@ -190,9 +190,18 @@ export const SiteCompassEditor: React.FC<SiteCompassEditorProps> = ({
               <>
                 {' '}
                 · GPS Δ1km {currentSec.gpsElevationDelta1KmM >= 0 ? '+' : ''}
-                {currentSec.gpsElevationDelta1KmM}m / Δ2km{' '}
-                {(currentSec.gpsElevationDelta2KmM ?? 0) >= 0 ? '+' : ''}
-                {currentSec.gpsElevationDelta2KmM ?? 0}m
+                {currentSec.gpsElevationDelta1KmM}m /{' '}
+                {currentSec.gpsElevationDelta3KmM != null ? (
+                  <>
+                    Δ3km {currentSec.gpsElevationDelta3KmM >= 0 ? '+' : ''}
+                    {currentSec.gpsElevationDelta3KmM}m
+                  </>
+                ) : (
+                  <>
+                    Δ2km {(currentSec.gpsElevationDelta2KmM ?? 0) >= 0 ? '+' : ''}
+                    {currentSec.gpsElevationDelta2KmM ?? 0}m
+                  </>
+                )}
               </>
             )}
           </div>
@@ -201,7 +210,7 @@ export const SiteCompassEditor: React.FC<SiteCompassEditorProps> = ({
         {/* Macro Terrain Selector */}
         <div>
           <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-2">
-            Macro Terrain (1–5 km radius)
+            Macro Terrain (1–3 km radius)
           </label>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {Object.values(MacroTerrainType).map((type) => {
@@ -226,9 +235,16 @@ export const SiteCompassEditor: React.FC<SiteCompassEditorProps> = ({
 
         {/* Local Obstruction Selector */}
         <div>
-          <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-2">
-            Local Micro-Obstruction (0–100 m radius)
-          </label>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+              Local Micro-Obstruction (0–200 m radius)
+            </label>
+            {currentSec.osmObstructionSummary && (
+              <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
+                OSM 200m: {currentSec.osmObstructionSummary}
+              </span>
+            )}
+          </div>
           <div className="grid grid-cols-2 gap-2">
             {Object.values(LocalObstructionType).map((type) => {
               const active = currentSec.localObstruction === type;
