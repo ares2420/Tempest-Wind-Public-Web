@@ -1,0 +1,571 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Bell,
+  BellOff,
+  CheckCircle2,
+  CloudLightning,
+  CloudRain,
+  Gauge,
+  ShieldAlert,
+  Trash2,
+  Wind,
+} from 'lucide-react';
+import {
+  InAppAlert,
+  LiveWindTick,
+  StormTelemetrySummary,
+  SurfaceHazardRisk,
+  TempestPreferences,
+  WindTelemetry,
+  WindUnit,
+} from '../engine/types';
+import { estimateOpenTerrainWind } from '../engine/calibration';
+import { classifyPrecipitationPhase, surfaceHazardCompactLabel } from '../engine/meteorology';
+import {
+  convertWindFromMph,
+  degreesToCardinal,
+  formatWindValue,
+  windUnitLabel,
+} from '../engine/units';
+import {
+  getNotificationPermission,
+  requestBrowserNotificationPermission,
+  sendBrowserNotification,
+} from '../services/notifications';
+import { UnitPillToggle } from './SegmentedControls';
+
+interface WindAlertsScreenProps {
+  preferences: TempestPreferences;
+  telemetry: WindTelemetry;
+  liveTick: LiveWindTick;
+  stormSummary: StormTelemetrySummary;
+  isPressureFallWatchActive: boolean;
+  alertHistory: InAppAlert[];
+  onUpdatePreferences: (updater: (prev: TempestPreferences) => TempestPreferences) => void;
+  onSelectUnit: (unit: WindUnit) => void;
+  onTriggerTestAlert: () => void;
+  onClearAlertHistory: () => void;
+  onOpenSettings: () => void;
+}
+
+const GUST_PRESETS_MPH = [
+  { label: 'Breezy', mph: 20 },
+  { label: 'Wind Advisory', mph: 30 },
+  { label: 'High Wind', mph: 45 },
+  { label: 'Severe Gust', mph: 58 },
+];
+
+export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
+  preferences,
+  telemetry,
+  liveTick,
+  stormSummary,
+  isPressureFallWatchActive,
+  alertHistory,
+  onUpdatePreferences,
+  onSelectUnit,
+  onTriggerTestAlert,
+  onClearAlertHistory,
+  onOpenSettings,
+}) => {
+  const [notifPerm, setNotifPerm] = useState(() => getNotificationPermission());
+  const {
+    windUnit,
+    alertsEnabled,
+    browserNotificationsEnabled,
+    gustThresholdMph,
+    lightningAlertDistanceMi,
+    openTerrainTrim,
+    siteCalibration,
+    stationConnection,
+  } = preferences;
+
+  const isConfigured = Boolean(
+    preferences.personalAccessToken.trim() && stationConnection.stationId && stationConnection.deviceId
+  );
+  const isLiveData = telemetry.isVerifiedLive || liveTick.lastUpdatedMs > 0;
+  const uLabel = windUnitLabel(windUnit);
+
+  const liveEst = useMemo(
+    () =>
+      estimateOpenTerrainWind(
+        liveTick.avg1mMph,
+        liveTick.gustMph,
+        liveTick.directionDeg,
+        openTerrainTrim,
+        siteCalibration,
+        true
+      ),
+    [liveTick, openTerrainTrim, siteCalibration]
+  );
+
+  const phaseAnalysis = useMemo(
+    () =>
+      classifyPrecipitationPhase({
+        airTempF: telemetry.airTempF,
+        wetBulbTempF: telemetry.wetBulbTempF,
+        dewPointF: telemetry.dewPointF,
+        deltaTF: telemetry.deltaTF,
+        rainRateInHr: stormSummary.liveRainRateInHr,
+        dewPointDelta1HrF: stormSummary.dewPointDelta1HrF,
+        tempDeltaF: stormSummary.tempDeltaF,
+        windowLabel: stormSummary.interval,
+        solarRadiationWm2: telemetry.solarRadiationWm2,
+        rainAccum12HrIn: stormSummary.rainAccum12HrIn,
+        rawAvgWindMph: telemetry.windAvg1mMph,
+        isHapticPrecipOnsetActive: stormSummary.isHapticPrecipOnsetActive,
+        isDewPointSpreadNarrowing: stormSummary.isDewPointSpreadNarrowing,
+        isValleyColdPool: stormSummary.isValleyColdPool,
+        windDirectionDeg: telemetry.windDirectionDeg,
+        pressureDelta3HrInHg: stormSummary.pressureDelta3HrInHg,
+        siteCalibration,
+      }),
+    [telemetry, stormSummary, siteCalibration]
+  );
+
+  const activePeakGustMph = Math.max(liveTick.gustMph, stormSummary.committedPeakGustMph);
+  const gustTriggered = alertsEnabled && isLiveData && activePeakGustMph >= gustThresholdMph;
+  const gustProgressPct = Math.min(100, (activePeakGustMph / Math.max(1, gustThresholdMph)) * 100);
+
+  const lightningTriggered =
+    alertsEnabled &&
+    stormSummary.hasConfirmedLightning &&
+    stormSummary.closestStrikeMi != null &&
+    stormSummary.closestStrikeMi <= lightningAlertDistanceMi;
+
+  const handleToggleBrowserNotifications = async () => {
+    if (browserNotificationsEnabled) {
+      onUpdatePreferences((prev) => ({ ...prev, browserNotificationsEnabled: false }));
+      return;
+    }
+    const perm = await requestBrowserNotificationPermission();
+    setNotifPerm(perm);
+    if (perm === 'granted') {
+      onUpdatePreferences((prev) => ({ ...prev, browserNotificationsEnabled: true }));
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+            Wind Alerts
+          </h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Real-time gust threshold alerts, lightning proximity warnings, barometric fall watch &amp; browser push
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <UnitPillToggle selectedUnit={windUnit} onSelectUnit={onSelectUnit} />
+          <button
+            type="button"
+            onClick={() => {
+              onTriggerTestAlert();
+              sendBrowserNotification({
+                title: 'Tempest Wind Alert Test',
+                body: `Gust threshold (${formatWindValue(gustThresholdMph, windUnit, 0)} ${uLabel}) and lightning radius (${lightningAlertDistanceMi.toFixed(0)} mi) alerts are armed.`,
+                tag: 'tempest_wind_test_alert',
+                cooldownMs: 0,
+                enabled: browserNotificationsEnabled,
+              });
+            }}
+            className="px-3.5 py-1.5 rounded-full text-xs font-semibold bg-slate-900 text-white dark:bg-sky-400 dark:text-slate-950 hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Send Test Alert
+          </button>
+        </div>
+      </div>
+
+      {!isConfigured && (
+        <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-amber-950 dark:text-amber-100">
+            Configure your WeatherFlow Personal Access Token in Settings so live rapid-wind gusts and lightning strikes can trigger real-time alerts.
+          </p>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-white dark:bg-amber-400 dark:text-slate-950 cursor-pointer"
+          >
+            Open Settings
+          </button>
+        </div>
+      )}
+
+      {/* Master Alert Delivery Controls */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5 flex items-center justify-between gap-4">
+          <div className="flex items-start gap-3 min-w-0">
+            {alertsEnabled ? (
+              <Bell className="w-5 h-5 text-emerald-500 mt-0.5 shrink-0" />
+            ) : (
+              <BellOff className="w-5 h-5 text-slate-400 mt-0.5 shrink-0" />
+            )}
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                In-App Alert Banners
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {alertsEnabled
+                  ? 'Armed for live rapid-wind gusts, lightning strikes & rain onset'
+                  : 'Paused — visual indicators remain active without alert banners'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdatePreferences((prev) => ({ ...prev, alertsEnabled: !prev.alertsEnabled }))
+            }
+            className={`px-3.5 py-1.5 rounded-full text-xs font-mono font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              alertsEnabled
+                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40'
+                : 'bg-[#EEF2F7] dark:bg-[#1A2234] text-slate-500 dark:text-slate-400 border border-[#DCE3EE] dark:border-[#1E293B]'
+            }`}
+          >
+            {alertsEnabled ? 'ARMED' : 'MUTED'}
+          </button>
+        </div>
+
+        <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5 flex items-center justify-between gap-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <ShieldAlert
+              className={`w-5 h-5 mt-0.5 shrink-0 ${
+                browserNotificationsEnabled ? 'text-sky-500' : 'text-amber-500'
+              }`}
+            />
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Browser Push Notifications
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {notifPerm === 'unsupported'
+                  ? 'Browser Web Notifications API is unavailable in this window'
+                  : notifPerm === 'denied'
+                  ? 'Blocked by browser permission settings'
+                  : browserNotificationsEnabled
+                  ? 'Desktop notifications active with cooldown deduplication'
+                  : 'Optional desktop push alerts when tab is in background'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleToggleBrowserNotifications}
+            disabled={notifPerm === 'unsupported' || notifPerm === 'denied'}
+            className={`px-3.5 py-1.5 rounded-full text-xs font-mono font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+              browserNotificationsEnabled
+                ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/40'
+                : 'bg-[#EEF2F7] dark:bg-[#1A2234] text-slate-700 dark:text-slate-300 border border-[#DCE3EE] dark:border-[#1E293B]'
+            }`}
+          >
+            {browserNotificationsEnabled ? 'PUSH ON' : 'ENABLE'}
+          </button>
+        </div>
+      </div>
+
+      {/* Active Threshold Monitors & Sliders */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* High Wind Gust Alert Card */}
+        <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-5 space-y-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Wind className={`w-4 h-4 ${gustTriggered ? 'text-rose-500' : 'text-amber-500'}`} />
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  High Wind Gust Threshold
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Triggers on 3-second rapid wind or 1-minute peak gust
+                </p>
+              </div>
+            </div>
+            <span
+              className={`text-xs font-mono font-bold ${
+                gustTriggered
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : alertsEnabled
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-slate-400'
+              }`}
+            >
+              {gustTriggered ? 'TRIGGERED' : alertsEnabled ? 'ARMED' : 'OFF'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5">
+            <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-3">
+              <div className="text-[10px] uppercase tracking-wider text-slate-500">Threshold</div>
+              <div className="text-lg font-mono-tabular font-bold text-amber-600 dark:text-amber-400 mt-0.5">
+                {formatWindValue(gustThresholdMph, windUnit, 0)} {uLabel}
+              </div>
+            </div>
+            <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-3">
+              <div className="text-[10px] uppercase tracking-wider text-slate-500">Live Gust</div>
+              <div className="text-lg font-mono-tabular font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                {isLiveData ? `${formatWindValue(liveTick.gustMph, windUnit)} ${uLabel}` : '—'}
+              </div>
+            </div>
+            <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-3">
+              <div className="text-[10px] uppercase tracking-wider text-slate-500">10m Est Gust</div>
+              <div className="text-lg font-mono-tabular font-bold text-sky-600 dark:text-sky-400 mt-0.5">
+                {isLiveData ? `${formatWindValue(liveEst.estPeakGustMph, windUnit)} ${uLabel}` : '—'}
+              </div>
+            </div>
+          </div>
+
+          {/* Live Threshold Progress Bar */}
+          <div>
+            <div className="flex justify-between text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400 mb-1.5">
+              <span>
+                Window Peak:{' '}
+                {isLiveData
+                  ? `${formatWindValue(activePeakGustMph, windUnit)} ${uLabel} (${degreesToCardinal(stormSummary.peakGustDirectionDeg || liveTick.directionDeg)})`
+                  : 'Awaiting stream'}
+              </span>
+              <span>{Math.round(gustProgressPct)}% of trigger</span>
+            </div>
+            <div className="w-full h-2 rounded-full bg-[#EEF2F7] dark:bg-[#0B0F17] overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  gustTriggered
+                    ? 'bg-rose-500'
+                    : gustProgressPct >= 75
+                    ? 'bg-amber-500'
+                    : 'bg-sky-500'
+                }`}
+                style={{ width: `${isLiveData ? Math.max(2, gustProgressPct) : 0}%` }}
+              />
+            </div>
+          </div>
+
+          {/* Threshold Slider + Quick Presets */}
+          <div className="pt-2 border-t border-[#E6ECF5] dark:border-[#1E293B] space-y-3">
+            <input
+              type="range"
+              min={10}
+              max={75}
+              step={1}
+              value={gustThresholdMph}
+              onChange={(e) =>
+                onUpdatePreferences((prev) => ({
+                  ...prev,
+                  gustThresholdMph: Number(e.target.value),
+                }))
+              }
+              className="w-full tempest-slider bg-slate-200 dark:bg-slate-800 rounded-full h-1.5"
+              aria-label="High wind gust alert threshold"
+            />
+            <div className="flex flex-wrap gap-1.5">
+              {GUST_PRESETS_MPH.map((preset) => {
+                const active = Math.round(gustThresholdMph) === preset.mph;
+                return (
+                  <button
+                    key={preset.mph}
+                    type="button"
+                    onClick={() =>
+                      onUpdatePreferences((prev) => ({ ...prev, gustThresholdMph: preset.mph }))
+                    }
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-amber-500/15 border-amber-500 text-amber-700 dark:text-amber-300 font-semibold'
+                        : 'bg-[#F4F6FA] dark:bg-[#0B0F17] border-[#DCE3EE] dark:border-[#1E293B] text-slate-600 dark:text-slate-300 hover:border-slate-400'
+                    }`}
+                  >
+                    {preset.label} ({Math.round(convertWindFromMph(preset.mph, windUnit))} {uLabel})
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Lightning & Weather Watches Card */}
+        <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-5 space-y-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <CloudLightning
+                className={`w-4 h-4 ${lightningTriggered ? 'text-rose-500' : 'text-amber-500'}`}
+              />
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Lightning &amp; Storm Watches
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Confirmed evt_strike distance guard, barometric drop &amp; precipitation onset
+                </p>
+              </div>
+            </div>
+            <span
+              className={`text-xs font-mono font-bold ${
+                lightningTriggered
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : alertsEnabled
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-slate-400'
+              }`}
+            >
+              {lightningTriggered ? 'STRIKE ALERT' : alertsEnabled ? 'ARMED' : 'OFF'}
+            </span>
+          </div>
+
+          <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-slate-600 dark:text-slate-300 font-medium">
+                Lightning Alert Radius
+              </span>
+              <span className="font-mono-tabular font-bold text-rose-600 dark:text-rose-400">
+                ≤ {lightningAlertDistanceMi.toFixed(0)} mi
+              </span>
+            </div>
+            <input
+              type="range"
+              min={1}
+              max={40}
+              step={1}
+              value={lightningAlertDistanceMi}
+              onChange={(e) =>
+                onUpdatePreferences((prev) => ({
+                  ...prev,
+                  lightningAlertDistanceMi: Number(e.target.value),
+                }))
+              }
+              className="w-full tempest-slider bg-slate-200 dark:bg-slate-800 rounded-full h-1.5"
+              aria-label="Lightning alert radius in miles"
+            />
+            <div className="flex justify-between text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
+              <span>
+                Closest:{' '}
+                {stormSummary.closestStrikeMi != null
+                  ? `${stormSummary.closestStrikeMi.toFixed(1)} mi`
+                  : 'None'}
+              </span>
+              <span>Strikes ({stormSummary.interval}): {stormSummary.lightningStrikeCount}</span>
+            </div>
+          </div>
+
+          {/* Secondary Automatic Watches */}
+          <div className="space-y-2">
+            <WatchRow
+              icon={<Gauge className="w-3.5 h-3.5 text-indigo-500" />}
+              label="Barometric Fall Watch (≤ −0.06 inHg / 3h)"
+              value={
+                stormSummary.observations.length > 0
+                  ? `${stormSummary.pressureDelta3HrInHg >= 0 ? '+' : ''}${stormSummary.pressureDelta3HrInHg.toFixed(2)} inHg`
+                  : '—'
+              }
+              active={isPressureFallWatchActive}
+            />
+            <WatchRow
+              icon={<CloudRain className="w-3.5 h-3.5 text-sky-500" />}
+              label="Haptic Precipitation Onset (evt_precip)"
+              value={
+                stormSummary.liveRainRateInHr >= 0.01
+                  ? `${stormSummary.liveRainRateInHr.toFixed(2)} in/hr`
+                  : stormSummary.isHapticPrecipOnsetActive
+                  ? 'Onset Active'
+                  : 'Dry'
+              }
+              active={stormSummary.isHapticPrecipOnsetActive || stormSummary.liveRainRateInHr >= 0.01}
+            />
+            <WatchRow
+              icon={<AlertTriangle className="w-3.5 h-3.5 text-amber-500" />}
+              label="Surface Hazard (Black Ice / Frost)"
+              value={
+                phaseAnalysis.surfaceHazard === SurfaceHazardRisk.NONE
+                  ? 'Clear'
+                  : surfaceHazardCompactLabel(phaseAnalysis.surfaceHazard)
+              }
+              active={phaseAnalysis.surfaceHazard !== SurfaceHazardRisk.NONE}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Session Alert Log */}
+      <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-5">
+        <div className="flex items-center justify-between gap-3 mb-3">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Recent Alert Log
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Live gust, lightning, precipitation onset, and test alerts triggered in this session
+            </p>
+          </div>
+          {alertHistory.length > 0 && (
+            <button
+              type="button"
+              onClick={onClearAlertHistory}
+              className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Clear
+            </button>
+          )}
+        </div>
+
+        {alertHistory.length === 0 ? (
+          <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/65 border border-[#E6ECF5] dark:border-[#1E293B] px-4 py-6 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+            <span>No alerts triggered yet. Click &ldquo;Send Test Alert&rdquo; above to verify delivery.</span>
+          </div>
+        ) : (
+          <div className="divide-y divide-[#E6ECF5] dark:divide-[#1E293B]">
+            {alertHistory.map((item) => (
+              <div key={item.id} className="py-2.5 flex items-start justify-between gap-3 text-xs">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`font-semibold ${
+                        item.level === 'warning'
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : item.level === 'watch'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-sky-600 dark:text-sky-400'
+                      }`}
+                    >
+                      {item.title}
+                    </span>
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-300 mt-0.5">{item.message}</p>
+                </div>
+                <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap shrink-0">
+                  {new Date(item.timestampMs).toLocaleTimeString([], {
+                    hour: 'numeric',
+                    minute: '2-digit',
+                    second: '2-digit',
+                  })}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const WatchRow: React.FC<{
+  icon: React.ReactNode;
+  label: string;
+  value: string;
+  active: boolean;
+}> = ({ icon, label, value, active }) => (
+  <div className="flex items-center justify-between gap-2 rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/65 border border-[#E6ECF5] dark:border-[#1E293B] px-3 py-2 text-xs">
+    <div className="flex items-center gap-2 min-w-0">
+      {icon}
+      <span className="text-slate-700 dark:text-slate-300 truncate">{label}</span>
+    </div>
+    <span
+      className={`font-mono-tabular font-semibold whitespace-nowrap shrink-0 ${
+        active ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500 dark:text-slate-400'
+      }`}
+    >
+      {value}
+    </span>
+  </div>
+);

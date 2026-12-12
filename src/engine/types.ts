@@ -1,0 +1,436 @@
+export enum WindUnit {
+  MPH = 'MPH',
+  KNOTS = 'KNOTS',
+}
+
+export enum RollingWindWindow {
+  ONE_HOUR = '1h',
+  THREE_HOURS = '3h',
+}
+
+export enum HistoryRange {
+  HOURS_24 = '24h',
+  DAYS_7 = '7d',
+  DAYS_30 = '30d',
+}
+
+export enum StormInterval {
+  ONE_HOUR = '1h',
+  THREE_HOURS = '3h',
+  SIX_HOURS = '6h',
+  TWELVE_HOURS = '12h',
+  TWENTY_FOUR_HOURS = '24h',
+}
+
+export enum CompassSector8 {
+  N = 'N',
+  NE = 'NE',
+  E = 'E',
+  SE = 'SE',
+  S = 'S',
+  SW = 'SW',
+  W = 'W',
+  NW = 'NW',
+}
+
+export const COMPASS_SECTORS_8: CompassSector8[] = [
+  CompassSector8.N,
+  CompassSector8.NE,
+  CompassSector8.E,
+  CompassSector8.SE,
+  CompassSector8.S,
+  CompassSector8.SW,
+  CompassSector8.W,
+  CompassSector8.NW,
+];
+
+export const SECTOR_CENTER_DEG: Record<CompassSector8, number> = {
+  [CompassSector8.N]: 0,
+  [CompassSector8.NE]: 45,
+  [CompassSector8.E]: 90,
+  [CompassSector8.SE]: 135,
+  [CompassSector8.S]: 180,
+  [CompassSector8.SW]: 225,
+  [CompassSector8.W]: 270,
+  [CompassSector8.NW]: 315,
+};
+
+export enum MacroTerrainType {
+  OPEN_PLAIN = 'OPEN_PLAIN',
+  ROLLING_HILLS = 'ROLLING_HILLS',
+  MOUNTAIN_RIDGE = 'MOUNTAIN_RIDGE',
+  VALLEY_HOLLOW = 'VALLEY_HOLLOW',
+}
+
+export enum ObstructionProximity {
+  CLOSE_TALL = 'CLOSE_TALL',
+  FAR_LOW = 'FAR_LOW',
+}
+
+export enum LocalObstructionType {
+  NONE_OPEN = 'NONE_OPEN',
+  NEIGHBOR_HOUSE = 'NEIGHBOR_HOUSE',
+  SCATTERED_TREES = 'SCATTERED_TREES',
+  DENSE_TREE_LINE = 'DENSE_TREE_LINE',
+}
+
+export enum ExposureSector {
+  OPEN_FIELD = 'OPEN_FIELD',
+  SUBURBAN = 'SUBURBAN',
+  WOODED_LOT = 'WOODED_LOT',
+  CUSTOM_SECTOR = 'CUSTOM_SECTOR',
+}
+
+export enum ThermalComfortMode {
+  WIND_CHILL = 'WIND_CHILL',
+  HEAT_INDEX = 'HEAT_INDEX',
+  FEELS_LIKE = 'FEELS_LIKE',
+}
+
+export enum BatteryHealthStatus {
+  SOLAR_CHARGING = 'SOLAR_CHARGING',
+  NORMAL_RESERVE = 'NORMAL_RESERVE',
+  LOW_VOLTAGE = 'LOW_VOLTAGE',
+}
+
+export enum PrecipitationPhase {
+  DRY = 'DRY',
+  RAIN = 'RAIN',
+  COLD_RAIN = 'COLD_RAIN',
+  WINTRY_MIX = 'WINTRY_MIX',
+  SLEET = 'SLEET',
+  FREEZING_RAIN = 'FREEZING_RAIN',
+  SNOW = 'SNOW',
+}
+
+export enum SurfaceHazardRisk {
+  NONE = 'NONE',
+  FROST = 'FROST',
+  BLACK_ICE = 'BLACK_ICE',
+}
+
+export enum StormConditionLevel {
+  QUIET = 'QUIET',
+  WATCH = 'WATCH',
+  WARNING = 'WARNING',
+}
+
+export enum WindRoseMetric {
+  SUSTAINED = 'SUSTAINED',
+  GUST = 'GUST',
+}
+
+export interface SectorSiteCalibration {
+  macroTerrain: MacroTerrainType;
+  localObstruction: LocalObstructionType;
+  proximity: ObstructionProximity;
+  manualMultiplierOverride: number | null;
+  gpsElevationDelta1KmM: number | null;
+  gpsElevationDelta2KmM: number | null;
+}
+
+export interface ValleyColdPoolConfig {
+  enabled: boolean;
+  elevationOffsetFt: number;
+  calmWindThresholdMph: number;
+  dewPointSpreadThresholdF: number;
+}
+
+export interface SiteCalibrationConfig {
+  sectorCalibrations: Partial<Record<CompassSector8, SectorSiteCalibration>>;
+  trueNorthOffsetDeg: number;
+  sensorAglMeters: number | null;
+  stationElevationMeters: number | null;
+  detectedMaxRidgeReliefMeters: number | null;
+  gpsAutoCalibrated: boolean;
+  gpsAutoCalibratedStationId: number | null;
+  gpsAutoCalibratedAtMs: number | null;
+  hasManualEdits: boolean;
+  rainGaugeMultiplier: number;
+  valleyColdPool: ValleyColdPoolConfig;
+}
+
+export interface StationConnectionConfig {
+  stationName: string;
+  stationId: number | null;
+  deviceId: number | null;
+  sensorSerial: string;
+  latitudeDeg: number | null;
+  longitudeDeg: number | null;
+  elevationMeters: number | null;
+  sensorAglMeters: number | null;
+  timezoneId: string;
+}
+
+export interface TempestPreferences {
+  personalAccessToken: string;
+  stationConnection: StationConnectionConfig;
+  windUnit: WindUnit;
+  darkModeEnabled: boolean;
+  isCompass10mMode: boolean;
+  openTerrainTrim: number;
+  rainCalibrationTrim: number;
+  alertsEnabled: boolean;
+  browserNotificationsEnabled: boolean;
+  gustThresholdMph: number;
+  lightningAlertDistanceMi: number;
+  compassArrowColor: string;
+  siteCalibration: SiteCalibrationConfig;
+}
+
+export type StreamStatus =
+  | { kind: 'unconfigured' }
+  | { kind: 'connecting' }
+  | { kind: 'connected' }
+  | { kind: 'reconnecting'; attempt: number }
+  | { kind: 'error'; message: string };
+
+export interface LiveWindTick {
+  speedMph: number;
+  gustMph: number;
+  lullMph: number;
+  avg1mMph: number;
+  directionDeg: number;
+  beaufortDescription: string;
+  lastUpdatedMs: number;
+}
+
+export interface WindSample {
+  timestampMs: number;
+  sustainedMph: number;
+  gustMph: number;
+  lullMph: number;
+  directionDeg: number;
+}
+
+export interface WindTelemetry {
+  stationName: string;
+  windSpeedMph: number;
+  windGustMph: number;
+  windLullMph: number;
+  windAvg1mMph: number;
+  windDirectionDeg: number;
+  airTempF: number;
+  feelsLikeF: number;
+  dewPointF: number;
+  relativeHumidityPct: number;
+  stationPressureMb: number;
+  wetBulbTempF: number;
+  deltaTF: number;
+  pressureInHg: number;
+  pressureTrend: string;
+  uvIndex: number;
+  solarRadiationWm2: number;
+  illuminanceLux: number;
+  rainTodayIn: number;
+  batteryVolts: number;
+  lastUpdatedMs: number;
+  isVerifiedLive: boolean;
+}
+
+export interface HistoryPoint {
+  timestampMs: number;
+  avgMph: number;
+  lullMph: number;
+  gustMph: number;
+  directionDeg: number;
+  rawRainIn: number;
+  calibratedRainBaseIn: number;
+  pressureInHg: number | null;
+  dewPointF: number | null;
+}
+
+export interface StormObservation {
+  timestampMs: number;
+  avgMph: number;
+  lullMph: number;
+  gustMph: number;
+  directionDeg: number;
+  pressureInHg: number;
+  stationPressureMb: number;
+  airTempF: number | null;
+  relativeHumidityPct: number | null;
+  dewPointF: number | null;
+  wetBulbTempF: number | null;
+  deltaTF: number | null;
+  solarRadiationWm2: number | null;
+  illuminanceLux: number | null;
+  rainIntervalIn: number;
+  rainRateInHr: number;
+  lightningCount: number;
+  lightningAvgDistanceMi: number | null;
+  isRawObsSt: boolean;
+  isVerifiedLive: boolean;
+}
+
+export interface LightningStrikeEvent {
+  timestampMs: number;
+  distanceMi: number;
+  energy: number;
+}
+
+export interface DistributionBin {
+  label: string;
+  minMph: number;
+  maxMph: number;
+  count: number;
+  pct: number;
+}
+
+export interface StormTelemetrySummary {
+  interval: StormInterval;
+  windPoints: HistoryPoint[];
+  observations: StormObservation[];
+  committedPeakGustMph: number;
+  peakGustDirectionDeg: number;
+  avgWindMph: number;
+  liveRainRateInHr: number;
+  rainAccumIn: number;
+  rainAccum12HrIn: number;
+  calibratedRainAccumBaseIn: number;
+  pressureDelta3HrInHg: number;
+  tempDeltaF: number;
+  dewPointDelta1HrF: number;
+  isHapticPrecipOnsetActive: boolean;
+  isDewPointSpreadNarrowing: boolean;
+  isValleyColdPool: boolean;
+  isColdAirAdvection: boolean;
+  hasConfirmedLightning: boolean;
+  lightningStrikeCount: number;
+  closestStrikeMi: number | null;
+  recentStrikes: LightningStrikeEvent[];
+}
+
+export interface ThermalComfortIndex {
+  mode: ThermalComfortMode;
+  indexTempF: number;
+  airTempF: number;
+  windSpeedMph: number;
+  effectLabel: string;
+  advisory: string;
+}
+
+export interface SkyCoverEstimate {
+  label: string;
+  clearSkyRatio: number | null;
+  isNight: boolean;
+}
+
+export interface PrecipitationPhaseAnalysis {
+  activePhase: PrecipitationPhase;
+  label: string;
+  shortLabel: string;
+  cloudBaseStatus: string;
+  cloudBaseFt: number | null;
+  surfaceHazard: SurfaceHazardRisk;
+  rationale: string;
+}
+
+export interface InAppAlert {
+  id: string;
+  level: 'warning' | 'watch' | 'info';
+  title: string;
+  message: string;
+  timestampMs: number;
+}
+
+export const STATION_UNCONFIGURED_PLACEHOLDER = '—';
+
+export const DEFAULT_VALLEY_COLD_POOL_CONFIG: ValleyColdPoolConfig = {
+  enabled: false,
+  elevationOffsetFt: 300,
+  calmWindThresholdMph: 4.5,
+  dewPointSpreadThresholdF: 3.0,
+};
+
+export const DEFAULT_SITE_CALIBRATION: SiteCalibrationConfig = {
+  sectorCalibrations: {},
+  trueNorthOffsetDeg: 0,
+  sensorAglMeters: null,
+  stationElevationMeters: null,
+  detectedMaxRidgeReliefMeters: null,
+  gpsAutoCalibrated: false,
+  gpsAutoCalibratedStationId: null,
+  gpsAutoCalibratedAtMs: null,
+  hasManualEdits: false,
+  rainGaugeMultiplier: 1.0,
+  valleyColdPool: { ...DEFAULT_VALLEY_COLD_POOL_CONFIG },
+};
+
+// Strictly blank station fields by default
+export const BLANK_STATION_CONNECTION: StationConnectionConfig = {
+  stationName: '',
+  stationId: null,
+  deviceId: null,
+  sensorSerial: '',
+  latitudeDeg: null,
+  longitudeDeg: null,
+  elevationMeters: null,
+  sensorAglMeters: null,
+  timezoneId: '',
+};
+
+export const DEFAULT_PREFERENCES: TempestPreferences = {
+  personalAccessToken: '',
+  stationConnection: { ...BLANK_STATION_CONNECTION },
+  windUnit: WindUnit.MPH,
+  darkModeEnabled: true,
+  isCompass10mMode: false,
+  openTerrainTrim: 1.0,
+  rainCalibrationTrim: 1.0,
+  alertsEnabled: true,
+  browserNotificationsEnabled: false,
+  gustThresholdMph: 25.0,
+  lightningAlertDistanceMi: 15.0,
+  compassArrowColor: '#38BDF8',
+  siteCalibration: { ...DEFAULT_SITE_CALIBRATION },
+};
+
+export const EMPTY_TELEMETRY: WindTelemetry = {
+  stationName: '',
+  windSpeedMph: 0,
+  windGustMph: 0,
+  windLullMph: 0,
+  windAvg1mMph: 0,
+  windDirectionDeg: 0,
+  airTempF: 65,
+  feelsLikeF: 65,
+  dewPointF: 48,
+  relativeHumidityPct: 50,
+  stationPressureMb: 1013.25,
+  wetBulbTempF: 56,
+  deltaTF: 9,
+  pressureInHg: 29.92,
+  pressureTrend: 'steady',
+  uvIndex: 0,
+  solarRadiationWm2: 0,
+  illuminanceLux: 0,
+  rainTodayIn: 0,
+  batteryVolts: 0,
+  lastUpdatedMs: 0,
+  isVerifiedLive: false,
+};
+
+export const EMPTY_STORM_SUMMARY: StormTelemetrySummary = {
+  interval: StormInterval.TWELVE_HOURS,
+  windPoints: [],
+  observations: [],
+  committedPeakGustMph: 0,
+  peakGustDirectionDeg: 0,
+  avgWindMph: 0,
+  liveRainRateInHr: 0,
+  rainAccumIn: 0,
+  rainAccum12HrIn: 0,
+  calibratedRainAccumBaseIn: 0,
+  pressureDelta3HrInHg: 0,
+  tempDeltaF: 0,
+  dewPointDelta1HrF: 0,
+  isHapticPrecipOnsetActive: false,
+  isDewPointSpreadNarrowing: false,
+  isValleyColdPool: false,
+  isColdAirAdvection: false,
+  hasConfirmedLightning: false,
+  lightningStrikeCount: 0,
+  closestStrikeMi: null,
+  recentStrikes: [],
+};

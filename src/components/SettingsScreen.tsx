@@ -1,0 +1,907 @@
+import React, { useState } from 'react';
+import {
+  Bell,
+  Check,
+  Compass,
+  Eye,
+  EyeOff,
+  Loader2,
+  MapPin,
+  Mountain,
+  Radio,
+  RotateCcw,
+  Trash2,
+} from 'lucide-react';
+import {
+  CompassSector8,
+  DEFAULT_SITE_CALIBRATION,
+  SectorSiteCalibration,
+  StationConnectionConfig,
+  TempestPreferences,
+  WindUnit,
+} from '../engine/types';
+import {
+  computeAglHeightMultiplier,
+  MAX_TRUE_NORTH_OFFSET_DEG,
+  MIN_TRUE_NORTH_OFFSET_DEG,
+  VALLEY_COLD_POOL_BOUNDS,
+} from '../engine/calibration';
+import {
+  fetchAndComputeGpsCalibration,
+  TopographicCalibrationOutcome,
+} from '../engine/topographic';
+import { weatherFlowClient } from '../services/weatherFlow';
+import {
+  getNotificationPermission,
+  requestBrowserNotificationPermission,
+  sendBrowserNotification,
+} from '../services/notifications';
+import { SiteCompassEditor } from './SiteCompassEditor';
+
+interface SettingsScreenProps {
+  preferences: TempestPreferences;
+  onUpdatePreferences: (updater: (prev: TempestPreferences) => TempestPreferences) => void;
+  onClearCredentials: () => void;
+  onTriggerTestInAppAlert: () => void;
+}
+
+const ARROW_COLOR_PRESETS = [
+  { name: 'Sky', hex: '#38BDF8' },
+  { name: 'Emerald', hex: '#10B981' },
+  { name: 'Amber', hex: '#F59E0B' },
+  { name: 'Crimson', hex: '#EF4444' },
+  { name: 'Indigo', hex: '#818CF8' },
+  { name: 'White', hex: '#F8FAFC' },
+];
+
+export const SettingsScreen: React.FC<SettingsScreenProps> = ({
+  preferences,
+  onUpdatePreferences,
+  onClearCredentials,
+  onTriggerTestInAppAlert,
+}) => {
+  const [showToken, setShowToken] = useState(false);
+  const [isDiscovering, setIsDiscovering] = useState(false);
+  const [discoverError, setDiscoverError] = useState<string | null>(null);
+  const [discoveredList, setDiscoveredList] = useState<StationConnectionConfig[]>([]);
+  const [discoverSuccess, setDiscoverSuccess] = useState<string | null>(null);
+
+  const [isCalibratingGps, setIsCalibratingGps] = useState(false);
+  const [preserveObstructions, setPreserveObstructions] = useState(true);
+  const [gpsOutcome, setGpsOutcome] = useState<TopographicCalibrationOutcome | null>(null);
+  const [gpsError, setGpsError] = useState<string | null>(null);
+
+  const [notifPerm, setNotifPerm] = useState(() => getNotificationPermission());
+
+  const { stationConnection, siteCalibration } = preferences;
+
+  const updateStation = (partial: Partial<StationConnectionConfig>) => {
+    onUpdatePreferences((prev) => ({
+      ...prev,
+      stationConnection: { ...prev.stationConnection, ...partial },
+    }));
+  };
+
+  const handleDiscoverStation = async () => {
+    const token = preferences.personalAccessToken.trim();
+    if (!token) {
+      setDiscoverError('Enter your WeatherFlow Personal Access Token first.');
+      return;
+    }
+    setIsDiscovering(true);
+    setDiscoverError(null);
+    setDiscoverSuccess(null);
+    try {
+      const stations = await weatherFlowClient.discoverStations(token);
+      if (stations.length === 0) {
+        setDiscoverError('No Tempest stations found for this token.');
+        setDiscoveredList([]);
+        return;
+      }
+      setDiscoveredList(stations);
+      const chosen = stations[0];
+      onUpdatePreferences((prev) => ({
+        ...prev,
+        stationConnection: chosen,
+        siteCalibration: {
+          ...prev.siteCalibration,
+          sensorAglMeters: chosen.sensorAglMeters ?? prev.siteCalibration.sensorAglMeters,
+          stationElevationMeters: chosen.elevationMeters ?? prev.siteCalibration.stationElevationMeters,
+        },
+      }));
+      setDiscoverSuccess(`Connected to ${chosen.stationName} (Station ${chosen.stationId}, Device ${chosen.deviceId}).`);
+    } catch (err) {
+      setDiscoverError(err instanceof Error ? err.message : 'Station discovery failed.');
+    } finally {
+      setIsDiscovering(false);
+    }
+  };
+
+  const handleRunGpsCalibration = async () => {
+    setIsCalibratingGps(true);
+    setGpsError(null);
+    try {
+      const outcome = await fetchAndComputeGpsCalibration({
+        stationConnection,
+        existingCalibration: siteCalibration,
+        preserveLocalObstructions: preserveObstructions,
+      });
+      setGpsOutcome(outcome);
+      onUpdatePreferences((prev) => ({
+        ...prev,
+        siteCalibration: outcome.updatedConfig,
+      }));
+    } catch (err) {
+      setGpsError(err instanceof Error ? err.message : 'GPS terrain calibration failed.');
+    } finally {
+      setIsCalibratingGps(false);
+    }
+  };
+
+  const handleSectorUpdate = (sector: CompassSector8, updated: SectorSiteCalibration) => {
+    onUpdatePreferences((prev) => ({
+      ...prev,
+      siteCalibration: {
+        ...prev.siteCalibration,
+        hasManualEdits: true,
+        sectorCalibrations: {
+          ...prev.siteCalibration.sectorCalibrations,
+          [sector]: updated,
+        },
+      },
+    }));
+  };
+
+  const handleToggleBrowserNotifs = async () => {
+    if (preferences.browserNotificationsEnabled) {
+      onUpdatePreferences((prev) => ({ ...prev, browserNotificationsEnabled: false }));
+      return;
+    }
+    const perm = await requestBrowserNotificationPermission();
+    setNotifPerm(perm);
+    if (perm === 'granted') {
+      onUpdatePreferences((prev) => ({ ...prev, browserNotificationsEnabled: true }));
+    }
+  };
+
+  const aglMult = computeAglHeightMultiplier(siteCalibration.sensorAglMeters);
+
+  return (
+    <div className="space-y-5 max-w-4xl mx-auto">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+          Station &amp; Calibration Settings
+        </h1>
+        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+          All credentials and calibration profiles are stored locally in your browser&apos;s localStorage.
+        </p>
+      </div>
+
+      {/* SECTION 1: WeatherFlow Connection */}
+      <section className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-5 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Radio className="w-4 h-4 text-sky-500" />
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              WeatherFlow Tempest Connection
+            </h2>
+          </div>
+          {(preferences.personalAccessToken || stationConnection.stationId) && (
+            <button
+              type="button"
+              onClick={() => {
+                onClearCredentials();
+                setDiscoveredList([]);
+                setDiscoverSuccess(null);
+              }}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Clear Credentials
+            </button>
+          )}
+        </div>
+
+        {/* PAT Input */}
+        <div>
+          <label
+            htmlFor="tempest-pat-input"
+            className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+          >
+            WeatherFlow Personal Access Token
+          </label>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <div className="relative flex-1">
+              <input
+                id="tempest-pat-input"
+                type={showToken ? 'text' : 'password'}
+                value={preferences.personalAccessToken}
+                onChange={(e) =>
+                  onUpdatePreferences((prev) => ({ ...prev, personalAccessToken: e.target.value }))
+                }
+                placeholder="Paste your Tempest Personal Access Token (saved locally)"
+                autoComplete="off"
+                className="w-full rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17] border border-[#DCE3EE] dark:border-[#1E293B] px-3.5 py-2.5 pr-10 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-sky-500"
+              />
+              <button
+                type="button"
+                onClick={() => setShowToken((s) => !s)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                aria-label={showToken ? 'Hide token' : 'Show token'}
+              >
+                {showToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={handleDiscoverStation}
+              disabled={isDiscovering}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              {isDiscovering && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              Discover &amp; Connect
+            </button>
+          </div>
+          {discoverError && (
+            <p className="text-xs text-rose-600 dark:text-rose-400 mt-1.5">{discoverError}</p>
+          )}
+          {discoverSuccess && (
+            <p className="text-xs text-emerald-600 dark:text-emerald-400 mt-1.5 flex items-center gap-1">
+              <Check className="w-3.5 h-3.5" />
+              {discoverSuccess}
+            </p>
+          )}
+        </div>
+
+        {/* Multi-station picker if token has >1 station */}
+        {discoveredList.length > 1 && (
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+              Select Discovered Station
+            </label>
+            <div className="flex flex-wrap gap-2">
+              {discoveredList.map((st) => {
+                const active = st.stationId === stationConnection.stationId;
+                return (
+                  <button
+                    key={st.stationId}
+                    type="button"
+                    onClick={() =>
+                      onUpdatePreferences((prev) => ({
+                        ...prev,
+                        stationConnection: st,
+                      }))
+                    }
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
+                      active
+                        ? 'bg-sky-500/15 border-sky-500 text-sky-700 dark:text-sky-300'
+                        : 'bg-[#F4F6FA] dark:bg-[#0B0F17] border-[#DCE3EE] dark:border-[#1E293B] text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {st.stationName} ({st.stationId})
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Station Metadata Fields (All blank by default) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-2 border-t border-[#E6ECF5] dark:border-[#1E293B]">
+          <FieldInput
+            label="Station Name"
+            value={stationConnection.stationName}
+            placeholder="Blank until discovered"
+            onChange={(v) => updateStation({ stationName: v })}
+          />
+          <FieldInput
+            label="Station ID"
+            value={stationConnection.stationId != null ? String(stationConnection.stationId) : ''}
+            placeholder="e.g. 12345"
+            onChange={(v) => {
+              const n = v.trim() === '' ? null : Number(v);
+              updateStation({ stationId: n != null && Number.isFinite(n) ? Math.floor(n) : null });
+            }}
+          />
+          <FieldInput
+            label="Tempest Device ID"
+            value={stationConnection.deviceId != null ? String(stationConnection.deviceId) : ''}
+            placeholder="e.g. 67890"
+            onChange={(v) => {
+              const n = v.trim() === '' ? null : Number(v);
+              updateStation({ deviceId: n != null && Number.isFinite(n) ? Math.floor(n) : null });
+            }}
+          />
+          <FieldInput
+            label="Sensor Serial"
+            value={stationConnection.sensorSerial}
+            placeholder="ST-00000000"
+            onChange={(v) => updateStation({ sensorSerial: v })}
+          />
+          <FieldInput
+            label="GPS Latitude"
+            value={stationConnection.latitudeDeg != null ? String(stationConnection.latitudeDeg) : ''}
+            placeholder="Decimal degrees"
+            onChange={(v) => {
+              const n = v.trim() === '' ? null : Number(v);
+              updateStation({ latitudeDeg: n != null && Number.isFinite(n) ? n : null });
+            }}
+          />
+          <FieldInput
+            label="GPS Longitude"
+            value={stationConnection.longitudeDeg != null ? String(stationConnection.longitudeDeg) : ''}
+            placeholder="Decimal degrees"
+            onChange={(v) => {
+              const n = v.trim() === '' ? null : Number(v);
+              updateStation({ longitudeDeg: n != null && Number.isFinite(n) ? n : null });
+            }}
+          />
+        </div>
+      </section>
+
+      {/* SECTION 2: GPS Topographic Auto-Calibration (Open-Meteo Elevation API) */}
+      <section className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Mountain className="w-4 h-4 text-emerald-500" />
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                GPS Terrain Auto-Calibration (Open-Meteo Elevation API)
+              </h2>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              Samples 17 elevation coordinates (station + 8 compass sectors at 1 km &amp; 2 km radii) to classify ridges, valleys, and auto-configure Valley Cold Pool detection.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleRunGpsCalibration}
+            disabled={isCalibratingGps}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+          >
+            {isCalibratingGps ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <MapPin className="w-3.5 h-3.5" />
+            )}
+            Auto-Calibrate from GPS
+          </button>
+        </div>
+
+        <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={preserveObstructions}
+            onChange={(e) => setPreserveObstructions(e.target.checked)}
+            className="rounded border-slate-400 accent-sky-500"
+          />
+          Preserve my manual local obstructions (trees/roofline) during GPS recalibration
+        </label>
+
+        {gpsError && <p className="text-xs text-rose-600 dark:text-rose-400">{gpsError}</p>}
+
+        {(siteCalibration.gpsAutoCalibrated || gpsOutcome) && (
+          <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/75 border border-[#E6ECF5] dark:border-[#1E293B] p-3.5 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-500">Station Elev</div>
+              <div className="font-mono-tabular font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                {siteCalibration.stationElevationMeters != null
+                  ? `${siteCalibration.stationElevationMeters.toFixed(1)} m`
+                  : '—'}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-500">Max Ridge Relief</div>
+              <div className="font-mono-tabular font-bold text-amber-600 dark:text-amber-400 mt-0.5">
+                {siteCalibration.detectedMaxRidgeReliefMeters != null
+                  ? `+${siteCalibration.detectedMaxRidgeReliefMeters.toFixed(1)} m`
+                  : '—'}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-500">Cold Pool Auto</div>
+              <div className="font-mono-tabular font-bold text-sky-600 dark:text-sky-400 mt-0.5">
+                {siteCalibration.valleyColdPool.enabled
+                  ? `Enabled (${siteCalibration.valleyColdPool.elevationOffsetFt} ft)`
+                  : 'Disabled'}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-500">Ridges Detected</div>
+              <div className="font-mono-tabular font-semibold text-slate-800 dark:text-slate-200 mt-0.5">
+                {gpsOutcome
+                  ? gpsOutcome.detectedRidgeSectors.join(', ') || 'None'
+                  : 'Calibrated'}
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* SECTION 3: 8-Direction Site Compass */}
+      <section className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              8-Direction Site Compass Calibration
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              WMO / Wieringa boundary-layer aerodynamic roughness &amp; wake-shelter multipliers per compass sector.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdatePreferences((prev) => ({
+                ...prev,
+                siteCalibration: { ...DEFAULT_SITE_CALIBRATION },
+                openTerrainTrim: 1.0,
+                rainCalibrationTrim: 1.0,
+              }))
+            }
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset to Neutral
+          </button>
+        </div>
+
+        <SiteCompassEditor
+          siteCalibration={siteCalibration}
+          onUpdateSector={handleSectorUpdate}
+        />
+      </section>
+
+      {/* SECTION 4: True North Offset, Sensor AGL & Valley Cold Pool */}
+      <section className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-5 space-y-5">
+        <div className="flex items-center gap-2">
+          <Compass className="w-4 h-4 text-sky-500" />
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            True North Offset, Mounting Height &amp; Valley Cold Pool
+          </h2>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          {/* True North Offset */}
+          <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-4">
+            <div className="flex items-center justify-between text-xs mb-2">
+              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                True North Offset
+              </span>
+              <div className="flex items-center gap-2">
+                <span className="font-mono-tabular font-bold text-sky-600 dark:text-sky-400">
+                  {siteCalibration.trueNorthOffsetDeg >= 0 ? '+' : ''}
+                  {siteCalibration.trueNorthOffsetDeg}°
+                </span>
+                {siteCalibration.trueNorthOffsetDeg !== 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdatePreferences((prev) => ({
+                        ...prev,
+                        siteCalibration: { ...prev.siteCalibration, trueNorthOffsetDeg: 0 },
+                      }))
+                    }
+                    className="text-[11px] text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                  >
+                    Zero
+                  </button>
+                )}
+              </div>
+            </div>
+            <input
+              type="range"
+              min={MIN_TRUE_NORTH_OFFSET_DEG}
+              max={MAX_TRUE_NORTH_OFFSET_DEG}
+              step={1}
+              value={siteCalibration.trueNorthOffsetDeg}
+              onChange={(e) =>
+                onUpdatePreferences((prev) => ({
+                  ...prev,
+                  siteCalibration: {
+                    ...prev.siteCalibration,
+                    trueNorthOffsetDeg: Number(e.target.value),
+                  },
+                }))
+              }
+              className="w-full tempest-slider bg-slate-200 dark:bg-slate-800 rounded-full h-1.5"
+            />
+            <div className="flex justify-between text-[10px] font-mono text-slate-400 mt-1">
+              <span>-180°</span>
+              <span>0° Aligned</span>
+              <span>+180°</span>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2">
+              Corrects mounting alignment or magnetic declination across live wind, wind rose, and exposure sectors.
+            </p>
+          </div>
+
+          {/* Sensor AGL Height */}
+          <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-4">
+            <div className="flex items-center justify-between text-xs mb-2">
+              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                Sensor Height Above Ground (AGL)
+              </span>
+              <span className="font-mono-tabular font-bold text-sky-600 dark:text-sky-400">
+                AGL ×{aglMult.toFixed(2)}
+              </span>
+            </div>
+            <input
+              type="number"
+              min={1.5}
+              max={20}
+              step={0.1}
+              value={siteCalibration.sensorAglMeters ?? ''}
+              placeholder="Default 10.0 m (WMO standard)"
+              onChange={(e) => {
+                const raw = e.target.value.trim();
+                const val = raw === '' ? null : Number(raw);
+                onUpdatePreferences((prev) => ({
+                  ...prev,
+                  siteCalibration: {
+                    ...prev.siteCalibration,
+                    sensorAglMeters: val != null && Number.isFinite(val) ? val : null,
+                  },
+                }));
+              }}
+              className="w-full rounded-lg bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-sky-500"
+            />
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2">
+              Log-law height adjustment to WMO 10m standard reference height (1.5 m – 20 m).
+            </p>
+          </div>
+        </div>
+
+        {/* Valley Cold Pool Config */}
+        <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Valley Cold Pool Detection
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Flags nocturnal drainage inversions &amp; freezing rain surface trapping when relief exceeds 25 m.
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={siteCalibration.valleyColdPool.enabled}
+              onChange={(e) =>
+                onUpdatePreferences((prev) => ({
+                  ...prev,
+                  siteCalibration: {
+                    ...prev.siteCalibration,
+                    valleyColdPool: {
+                      ...prev.siteCalibration.valleyColdPool,
+                      enabled: e.target.checked,
+                    },
+                  },
+                }))
+              }
+              className="w-4 h-4 accent-sky-500 cursor-pointer"
+            />
+          </div>
+
+          {siteCalibration.valleyColdPool.enabled && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#E6ECF5] dark:border-[#1E293B]">
+              <div>
+                <div className="flex justify-between text-[11px] mb-1">
+                  <span className="text-slate-500">Ridge Relief</span>
+                  <span className="font-mono-tabular font-semibold">
+                    {siteCalibration.valleyColdPool.elevationOffsetFt} ft
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={VALLEY_COLD_POOL_BOUNDS.MIN_ELEVATION_OFFSET_FT}
+                  max={VALLEY_COLD_POOL_BOUNDS.MAX_ELEVATION_OFFSET_FT}
+                  step={25}
+                  value={siteCalibration.valleyColdPool.elevationOffsetFt}
+                  onChange={(e) =>
+                    onUpdatePreferences((prev) => ({
+                      ...prev,
+                      siteCalibration: {
+                        ...prev.siteCalibration,
+                        valleyColdPool: {
+                          ...prev.siteCalibration.valleyColdPool,
+                          elevationOffsetFt: Number(e.target.value),
+                        },
+                      },
+                    }))
+                  }
+                  className="w-full tempest-slider bg-slate-200 dark:bg-slate-800 rounded-full h-1.5"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between text-[11px] mb-1">
+                  <span className="text-slate-500">Calm Wind Limit</span>
+                  <span className="font-mono-tabular font-semibold">
+                    {siteCalibration.valleyColdPool.calmWindThresholdMph.toFixed(1)} mph
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={VALLEY_COLD_POOL_BOUNDS.MIN_CALM_WIND_THRESHOLD_MPH}
+                  max={VALLEY_COLD_POOL_BOUNDS.MAX_CALM_WIND_THRESHOLD_MPH}
+                  step={0.5}
+                  value={siteCalibration.valleyColdPool.calmWindThresholdMph}
+                  onChange={(e) =>
+                    onUpdatePreferences((prev) => ({
+                      ...prev,
+                      siteCalibration: {
+                        ...prev.siteCalibration,
+                        valleyColdPool: {
+                          ...prev.siteCalibration.valleyColdPool,
+                          calmWindThresholdMph: Number(e.target.value),
+                        },
+                      },
+                    }))
+                  }
+                  className="w-full tempest-slider bg-slate-200 dark:bg-slate-800 rounded-full h-1.5"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between text-[11px] mb-1">
+                  <span className="text-slate-500">Dew Pt Spread</span>
+                  <span className="font-mono-tabular font-semibold">
+                    ≤ {siteCalibration.valleyColdPool.dewPointSpreadThresholdF.toFixed(1)}°F
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={VALLEY_COLD_POOL_BOUNDS.MIN_DEW_POINT_SPREAD_F}
+                  max={VALLEY_COLD_POOL_BOUNDS.MAX_DEW_POINT_SPREAD_F}
+                  step={0.5}
+                  value={siteCalibration.valleyColdPool.dewPointSpreadThresholdF}
+                  onChange={(e) =>
+                    onUpdatePreferences((prev) => ({
+                      ...prev,
+                      siteCalibration: {
+                        ...prev.siteCalibration,
+                        valleyColdPool: {
+                          ...prev.siteCalibration.valleyColdPool,
+                          dewPointSpreadThresholdF: Number(e.target.value),
+                        },
+                      },
+                    }))
+                  }
+                  className="w-full tempest-slider bg-slate-200 dark:bg-slate-800 rounded-full h-1.5"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* SECTION 5: Alerts, Browser Notifications & Appearance */}
+      <section className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-5 space-y-5">
+        <div className="flex items-center gap-2">
+          <Bell className="w-4 h-4 text-amber-500" />
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Alerts, Notifications &amp; Display
+          </h2>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* Alert Thresholds */}
+          <div className="space-y-4">
+            <label className="flex items-center justify-between text-xs cursor-pointer">
+              <span className="font-medium text-slate-800 dark:text-slate-200">
+                Enable In-App Weather Alerts
+              </span>
+              <input
+                type="checkbox"
+                checked={preferences.alertsEnabled}
+                onChange={(e) =>
+                  onUpdatePreferences((prev) => ({ ...prev, alertsEnabled: e.target.checked }))
+                }
+                className="w-4 h-4 accent-sky-500"
+              />
+            </label>
+
+            <div>
+              <div className="flex justify-between text-xs mb-1.5">
+                <span className="text-slate-600 dark:text-slate-400">High Gust Alert Threshold</span>
+                <span className="font-mono-tabular font-bold text-amber-600 dark:text-amber-400">
+                  {preferences.gustThresholdMph.toFixed(0)} mph
+                </span>
+              </div>
+              <input
+                type="range"
+                min={10}
+                max={75}
+                step={1}
+                value={preferences.gustThresholdMph}
+                onChange={(e) =>
+                  onUpdatePreferences((prev) => ({
+                    ...prev,
+                    gustThresholdMph: Number(e.target.value),
+                  }))
+                }
+                className="w-full tempest-slider bg-slate-200 dark:bg-slate-800 rounded-full h-1.5"
+              />
+            </div>
+
+            <div>
+              <div className="flex justify-between text-xs mb-1.5">
+                <span className="text-slate-600 dark:text-slate-400">Lightning Alert Radius</span>
+                <span className="font-mono-tabular font-bold text-rose-600 dark:text-rose-400">
+                  {preferences.lightningAlertDistanceMi.toFixed(0)} mi
+                </span>
+              </div>
+              <input
+                type="range"
+                min={1}
+                max={40}
+                step={1}
+                value={preferences.lightningAlertDistanceMi}
+                onChange={(e) =>
+                  onUpdatePreferences((prev) => ({
+                    ...prev,
+                    lightningAlertDistanceMi: Number(e.target.value),
+                  }))
+                }
+                className="w-full tempest-slider bg-slate-200 dark:bg-slate-800 rounded-full h-1.5"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={handleToggleBrowserNotifs}
+                className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                  preferences.browserNotificationsEnabled
+                    ? 'bg-emerald-500/15 border-emerald-500 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-[#F4F6FA] dark:bg-[#0B0F17] border-[#DCE3EE] dark:border-[#1E293B] text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                {preferences.browserNotificationsEnabled
+                  ? 'Browser Push Enabled'
+                  : notifPerm === 'denied'
+                  ? 'Browser Notifications Blocked'
+                  : 'Enable Browser Notifications'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onTriggerTestInAppAlert();
+                  sendBrowserNotification({
+                    title: 'Tempest Wind Alert Test',
+                    body: `Gust threshold (${preferences.gustThresholdMph} mph) and lightning radar (${preferences.lightningAlertDistanceMi} mi) alerts are active.`,
+                    tag: 'tempest_test',
+                    cooldownMs: 0,
+                    enabled: preferences.browserNotificationsEnabled,
+                  });
+                }}
+                className="px-3.5 py-2 rounded-xl text-xs font-medium bg-[#F4F6FA] dark:bg-[#0B0F17] border border-[#DCE3EE] dark:border-[#1E293B] text-slate-700 dark:text-slate-300 hover:border-sky-500 cursor-pointer"
+              >
+                Test Alert
+              </button>
+            </div>
+          </div>
+
+          {/* Theme, Unit & Compass Arrow Color */}
+          <div className="space-y-4">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-slate-800 dark:text-slate-200">Color Theme</span>
+              <div className="inline-flex p-0.5 rounded-lg bg-[#EEF2F7] dark:bg-[#1A2234] border border-[#DCE3EE] dark:border-[#1E293B]">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdatePreferences((prev) => ({ ...prev, darkModeEnabled: true }))
+                  }
+                  className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                    preferences.darkModeEnabled
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  Dark
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdatePreferences((prev) => ({ ...prev, darkModeEnabled: false }))
+                  }
+                  className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                    !preferences.darkModeEnabled
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  Light
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-slate-800 dark:text-slate-200">Wind Units</span>
+              <div className="inline-flex p-0.5 rounded-lg bg-[#EEF2F7] dark:bg-[#1A2234] border border-[#DCE3EE] dark:border-[#1E293B]">
+                {[WindUnit.MPH, WindUnit.KNOTS].map((u) => (
+                  <button
+                    key={u}
+                    type="button"
+                    onClick={() => onUpdatePreferences((prev) => ({ ...prev, windUnit: u }))}
+                    className={`px-3 py-1 rounded-md text-xs font-mono font-semibold cursor-pointer ${
+                      preferences.windUnit === u
+                        ? 'bg-sky-500 text-slate-950'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {u === WindUnit.MPH ? 'mph' : 'kt'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs font-medium text-slate-800 dark:text-slate-200 mb-2">
+                Compass Pointer Color
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {ARROW_COLOR_PRESETS.map((preset) => {
+                  const selected =
+                    preferences.compassArrowColor.toLowerCase() === preset.hex.toLowerCase();
+                  return (
+                    <button
+                      key={preset.hex}
+                      type="button"
+                      onClick={() =>
+                        onUpdatePreferences((prev) => ({
+                          ...prev,
+                          compassArrowColor: preset.hex,
+                        }))
+                      }
+                      title={preset.name}
+                      className={`w-7 h-7 rounded-full border-2 cursor-pointer transition-transform ${
+                        selected ? 'scale-110 border-slate-900 dark:border-white' : 'border-transparent'
+                      }`}
+                      style={{ backgroundColor: preset.hex }}
+                      aria-label={`Set compass pointer color to ${preset.name}`}
+                    />
+                  );
+                })}
+                <input
+                  type="color"
+                  value={preferences.compassArrowColor}
+                  onChange={(e) =>
+                    onUpdatePreferences((prev) => ({
+                      ...prev,
+                      compassArrowColor: e.target.value,
+                    }))
+                  }
+                  className="w-7 h-7 rounded-full overflow-hidden border border-slate-400 cursor-pointer"
+                  aria-label="Custom compass arrow color"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+};
+
+const FieldInput: React.FC<{
+  label: string;
+  value: string;
+  placeholder: string;
+  onChange: (value: string) => void;
+}> = ({ label, value, placeholder, onChange }) => (
+  <div>
+    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+      {label}
+    </label>
+    <input
+      type="text"
+      value={value}
+      placeholder={placeholder}
+      onChange={(e) => onChange(e.target.value)}
+      className="w-full rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17] border border-[#DCE3EE] dark:border-[#1E293B] px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-sky-500"
+    />
+  </div>
+);

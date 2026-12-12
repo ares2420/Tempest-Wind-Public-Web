@@ -1,0 +1,6 @@
+{
+  "name": "Tempest Wind",
+  "description": "Real-time WeatherFlow Tempest wind telemetry dashboard with live WebSocket updates, 10m open-terrain physics calibration, GPS topographic auto-calibration, storm center, and historical charts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

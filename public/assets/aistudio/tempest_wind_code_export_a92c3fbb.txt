@@ -1,0 +1,3505 @@
+================================================================================
+TEMPEST WIND — COMBINED SOURCE EXPORT
+Includes:
+  1. Main UI Screen: app/src/main/java/com/example/ui/screens/DashboardScreen.kt
+  2. Calibration Engine:
+     - app/src/main/java/com/example/data/TopographicCalibrationEngine.kt
+     - Dynamic Wind & Rain Calibration Physics (from WeatherFlowModels.kt)
+  3. WeatherFlow API Service: app/src/main/java/com/example/data/WeatherFlowApi.kt
+================================================================================
+
+================================================================================
+SECTION 1: MAIN UI SCREEN
+File: app/src/main/java/com/example/ui/screens/DashboardScreen.kt
+================================================================================
+
+package com.example.ui.screens
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AcUnit
+import androidx.compose.material.icons.rounded.Air
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BatterySaver
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Compress
+import androidx.compose.material.icons.rounded.DeviceThermostat
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.NorthEast
+import androidx.compose.material.icons.rounded.WaterDrop
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.data.RollingWindWindow
+import com.example.data.SiteCalibrationConfig
+import com.example.data.StationConfig
+import com.example.data.StationConnectionConfig
+import com.example.data.StreamStatus
+import com.example.data.ThermalComfortIndex
+import com.example.data.ThermalComfortMode
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.HistoryPoint
+import com.example.data.WindRoseMetric
+import com.example.data.WindSample
+import com.example.data.WindTelemetry
+import com.example.data.StormTelemetrySummary
+import com.example.data.SurfaceHazardRisk
+import com.example.data.BatteryHealthStatus
+import com.example.data.WindUnit
+import com.example.data.beaufortDescriptionForMph
+import com.example.data.calculateAirDensityKgM3
+import com.example.data.calculateThermalComfortIndex
+import com.example.data.classifyPrecipitationPhase
+import com.example.data.compass10mGustMultiplier
+import com.example.data.compass10mSustainedMultiplier
+import com.example.data.estimateOpenTerrainWind
+import com.example.data.estimateSkyCover
+import com.example.data.resolveBatteryHealthStatus
+import com.example.ui.components.AllInOneCompassDial
+import com.example.ui.components.CompassScalePillToggle
+import com.example.ui.components.DashboardCalibratedRainCard
+import com.example.ui.components.GustAnalyticsCard
+import com.example.ui.components.OpenTerrainWindCard
+import com.example.ui.components.PrecipitationTypePill
+import com.example.ui.components.RecentGustHistoryBar
+import com.example.ui.components.StormConditionLevel
+import com.example.ui.components.StormConditionStatusBanner
+import com.example.ui.components.StreamStatusInline
+import com.example.ui.components.UnitPillToggle
+import com.example.ui.components.WindRoseCard
+import com.example.ui.components.resolveStormConditionLevel
+import com.example.ui.theme.AlertCrimson
+import com.example.ui.theme.GustAmber
+import com.example.ui.theme.LiveEmerald
+import com.example.ui.theme.TelemetryMonoFontFamily
+import com.example.viewmodel.LiveWindTick
+import com.example.viewmodel.TempestUiState
+import kotlinx.coroutines.flow.StateFlow
+import java.util.Locale
+import kotlin.math.roundToInt
+
+@Composable
+fun DashboardScreen(
+    uiState: TempestUiState,
+    liveWindTickFlow: StateFlow<LiveWindTick>,
+    recentSamplesFlow: StateFlow<List<WindSample>>,
+    isCompass10mModeFlow: StateFlow<Boolean>,
+    onSelectCompass10mMode: (Boolean) -> Unit,
+    onSelectUnit: (WindUnit) -> Unit,
+    onSelectRollingRoseWindow: (RollingWindWindow) -> Unit,
+    onToggleLiveWidgetUpdates: (Boolean) -> Unit,
+    onUpdateOpenTerrainTrim: (Double) -> Unit,
+    onUpdateRainCalibrationTrim: (Double) -> Unit,
+    onOpenHistory: () -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDark = uiState.preferences.darkModeEnabled
+    val dashboardRain12HrIn = if (uiState.stormSummary.rainAccum12HrIn > 0.0 || uiState.stormSummary.windPoints.isNotEmpty()) {
+        uiState.stormSummary.rainAccum12HrIn
+    } else {
+        uiState.telemetry.rainTodayIn
+    }
+    val dashboardPhaseAnalysis = remember(
+        uiState.telemetry.airTempF,
+        uiState.telemetry.wetBulbTempF,
+        uiState.telemetry.dewPointF,
+        uiState.telemetry.deltaTF,
+        uiState.stormSummary.liveRainRateInHr,
+        uiState.stormSummary.dewPointDelta1HrF,
+        uiState.stormSummary.tempDeltaF,
+        uiState.stormSummary.interval.label,
+        uiState.telemetry.solarRadiationWm2,
+        dashboardRain12HrIn,
+        uiState.telemetry.windAvg1mMph,
+        uiState.stormSummary.isHapticPrecipOnsetActive,
+        uiState.stormSummary.isDewPointSpreadNarrowing,
+        uiState.stormSummary.isValleyColdPool,
+        uiState.telemetry.windDirectionDeg,
+        uiState.stormSummary.pressureDelta3HrInHg,
+        uiState.preferences.siteCalibration
+    ) {
+        classifyPrecipitationPhase(
+            airTempF = uiState.telemetry.airTempF,
+            wetBulbTempF = uiState.telemetry.wetBulbTempF,
+            dewPointF = uiState.telemetry.dewPointF,
+            deltaTF = uiState.telemetry.deltaTF,
+            rainRateInHr = uiState.stormSummary.liveRainRateInHr,
+            dewPointDelta1HrF = uiState.stormSummary.dewPointDelta1HrF,
+            tempDeltaF = uiState.stormSummary.tempDeltaF,
+            windowLabel = uiState.stormSummary.interval.label,
+            solarRadiationWm2 = uiState.telemetry.solarRadiationWm2,
+            rainAccum12HrIn = dashboardRain12HrIn,
+            rawAvgWindMph = uiState.telemetry.windAvg1mMph,
+            isHapticPrecipOnsetActive = uiState.stormSummary.isHapticPrecipOnsetActive,
+            isDewPointSpreadNarrowing = uiState.stormSummary.isDewPointSpreadNarrowing,
+            isValleyColdPool = uiState.stormSummary.isValleyColdPool,
+            windDirectionDeg = uiState.telemetry.windDirectionDeg,
+            pressureDelta3HrInHg = uiState.stormSummary.pressureDelta3HrInHg,
+            siteCalibration = uiState.preferences.siteCalibration
+        )
+    }
+
+    BoxWithConstraints(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        val isWide = maxWidth >= 760.dp
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 1040.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Crisp, minimal top header so the Compass Dial sits front and center
+            item(key = "live_editorial_header") {
+                if (maxWidth >= 460.dp) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Live Wind Telemetry",
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.4).sp
+                            ),
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Button(
+                            onClick = onOpenHistory,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A),
+                                contentColor = if (isDark) Color(0xFF0B0F17) else Color(0xFFF8FAFC)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("open_historical_charts_button")
+                        ) {
+                            Text(
+                                text = "Open Historical Charts",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Live Wind Telemetry",
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontSize = 25.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.4).sp
+                            ),
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Button(
+                            onClick = onOpenHistory,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A),
+                                contentColor = if (isDark) Color(0xFF0B0F17) else Color(0xFFF8FAFC)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("open_historical_charts_button")
+                        ) {
+                            Text(
+                                text = "Open Historical Charts",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Relocated 4x1 Home Screen Widget Sync Toggle Pill (15m ↔ Live 1s with screen-off auto-revert)
+            item(key = "widget_sync_status_pill") {
+                val liveWidgetEnabled = uiState.preferences.liveWidgetUpdatesEnabled
+                val accentColor = if (liveWidgetEnabled) LiveEmerald else GustAmber
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (liveWidgetEnabled) {
+                        LiveEmerald.copy(alpha = 0.10f)
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (liveWidgetEnabled) {
+                            LiveEmerald.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.outline
+                        }
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onToggleLiveWidgetUpdates(!liveWidgetEnabled) }
+                        .testTag("dashboard_widget_sync_pill")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(accentColor)
+                        )
+                        Icon(
+                            imageVector = if (liveWidgetEnabled) Icons.Rounded.Bolt else Icons.Rounded.BatterySaver,
+                            contentDescription = stringResource(
+                                if (liveWidgetEnabled) R.string.header_live_widget_on_cd
+                                else R.string.header_live_widget_off_cd
+                            ),
+                            tint = accentColor,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = stringResource(
+                                if (liveWidgetEnabled) R.string.dashboard_widget_sync_live
+                                else R.string.dashboard_widget_sync_15m
+                            ),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 11.5.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = accentColor.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, accentColor.copy(alpha = 0.42f))
+                        ) {
+                            Text(
+                                text = if (liveWidgetEnabled) "LIVE 1s" else "15m",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = TelemetryMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp
+                                ),
+                                color = accentColor,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Stream Error Banner if Personal Access Token failed
+            val errStatus = uiState.streamStatus as? StreamStatus.Error
+            if (errStatus != null) {
+                item(key = "stream_error_card") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = errStatus.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = onOpenSettings,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("Settings", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Always-on Top Status Banner directly below 4x1 Widget bar
+            // (Displays higher-priority watches/alerts when active, or calm dark-emerald All Clear summary)
+            val stormSummary = uiState.stormSummary
+            val prefs = uiState.preferences
+            val effectivePeakGustMph = stormSummary.committedPeakGustMph
+            val effectivePeakDirDeg = stormSummary.peakGustDirectionDeg
+            val gustTriggered = prefs.alertsEnabled &&
+                stormSummary.windPoints.isNotEmpty() &&
+                effectivePeakGustMph >= prefs.gustThresholdMph
+            val lightningTriggered = prefs.alertsEnabled &&
+                stormSummary.hasConfirmedLightning &&
+                stormSummary.closestStrikeMi!! <= prefs.lightningAlertDistanceMi
+            item(key = "home_synced_storm_watch_banner") {
+                val stationConn = prefs.stationConnection
+                val dashboardSkyCover = remember(
+                    uiState.telemetry.solarRadiationWm2,
+                    dashboardPhaseAnalysis.cloudBaseStatus,
+                    uiState.telemetry.lastUpdatedMs / 60_000L,
+                    stationConn.effectiveLatitudeDeg,
+                    stationConn.effectiveLongitudeDeg,
+                    stationConn.effectiveTimezoneId
+                ) {
+                    estimateSkyCover(
+                        solarRadiationWm2 = uiState.telemetry.solarRadiationWm2,
+                        cloudBaseStatus = dashboardPhaseAnalysis.cloudBaseStatus,
+                        timestampMs = uiState.telemetry.lastUpdatedMs,
+                        latitudeDeg = stationConn.effectiveLatitudeDeg,
+                        longitudeDeg = stationConn.effectiveLongitudeDeg,
+                        timezoneId = stationConn.effectiveTimezoneId
+                    )
+                }
+                val eventTotalIn = if (stormSummary.rainAccumIn > 0.0) {
+                    stormSummary.rainAccumIn
+                } else {
+                    uiState.telemetry.rainTodayIn
+                }
+                StormConditionStatusBanner(
+                    summary = stormSummary,
+                    phaseAnalysis = dashboardPhaseAnalysis,
+                    rainEventTotalIn = eventTotalIn,
+                    effectivePeakGustMph = effectivePeakGustMph,
+                    effectivePeakDirectionDeg = effectivePeakDirDeg,
+                    openTerrainTrim = prefs.openTerrainTrim,
+                    rainCalibrationTrim = prefs.rainCalibrationTrim,
+                    gustTriggered = gustTriggered,
+                    lightningTriggered = lightningTriggered,
+                    gustThresholdMph = prefs.gustThresholdMph,
+                    lightningThresholdMi = prefs.lightningAlertDistanceMi,
+                    unit = prefs.windUnit,
+                    pressureFallWatchActive = uiState.isPressureFallWatchActive,
+                    approachingSystemLatchedAtMs = uiState.approachingSystemLatchedAtMs,
+                    telemetry = uiState.telemetry,
+                    skyCover = dashboardSkyCover,
+                    hideWhenQuiet = false,
+                    bannerTestTag = "home_synced_storm_status_banner",
+                    siteCalibration = prefs.siteCalibration
+                )
+            }
+
+            if (isWide) {
+                item(key = "wide_hero_and_sensors") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1.15f),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            HeroWindTelemetryCard(
+                                stationName = prefs.stationConnection.displayName,
+                                streamStatus = uiState.streamStatus,
+                                unit = uiState.preferences.windUnit,
+                                openTerrainTrim = uiState.preferences.openTerrainTrim,
+                                siteCalibration = uiState.preferences.siteCalibration,
+                                thresholdMph = uiState.preferences.gustThresholdMph,
+                                alertsEnabled = uiState.preferences.alertsEnabled,
+                                arrowColorHex = uiState.preferences.widgetCustomization.effectiveArrowColorHex,
+                                liveWindTickFlow = liveWindTickFlow,
+                                recentSamplesFlow = recentSamplesFlow,
+                                isCompass10mModeFlow = isCompass10mModeFlow,
+                                onSelectCompass10mMode = onSelectCompass10mMode,
+                                onSelectUnit = onSelectUnit,
+                                onOpenHistory = onOpenHistory
+                            )
+                            OpenTerrainWindCard(
+                                liveWindTickFlow = liveWindTickFlow,
+                                unit = uiState.preferences.windUnit,
+                                openTerrainTrim = uiState.preferences.openTerrainTrim,
+                                thresholdMph = uiState.preferences.gustThresholdMph,
+                                alertsEnabled = uiState.preferences.alertsEnabled,
+                                onTrimChanged = onUpdateOpenTerrainTrim,
+                                siteCalibration = uiState.preferences.siteCalibration
+                            )
+                            GustAnalyticsCard(
+                                gustDistribution24h = uiState.gustDistribution24h,
+                                windDistribution24h = uiState.windDistribution24h,
+                                peak24hGustMph = uiState.peak24hGustMph,
+                                peak24hWindMph = uiState.peak24hWindMph,
+                                adjustedGustDistribution24h = uiState.adjustedGustDistribution24h,
+                                adjustedWindDistribution24h = uiState.adjustedWindDistribution24h,
+                                adjustedPeak24hGustMph = uiState.adjustedPeak24hGustMph,
+                                adjustedPeak24hWindMph = uiState.adjustedPeak24hWindMph,
+                                openTerrainTrim = uiState.preferences.openTerrainTrim,
+                                stationName = prefs.stationConnection.displayName,
+                                sampleCount24h = uiState.sampleCount24h,
+                                unit = uiState.preferences.windUnit,
+                                thresholdMph = uiState.preferences.gustThresholdMph
+                            )
+                            LiveRollingWindRoseCard(
+                                points = uiState.dashboardRollingRosePoints,
+                                activeWindow = uiState.dashboardRoseWindow,
+                                unit = uiState.preferences.windUnit,
+                                isLoading = uiState.isStormLoading && uiState.dashboardRollingRosePoints.isEmpty(),
+                                liveWindTickFlow = liveWindTickFlow,
+                                onSelectWindow = onSelectRollingRoseWindow
+                            )
+                        }
+                        StationConditionsSection(
+                            telemetry = uiState.telemetry,
+                            stormSummary = uiState.stormSummary,
+                            todayCalibratedRainBaseIn = uiState.todayCalibratedRainBaseIn,
+                            openTerrainTrim = uiState.preferences.openTerrainTrim,
+                            siteCalibration = uiState.preferences.siteCalibration,
+                            stationConnection = uiState.preferences.stationConnection,
+                            rainCalibrationTrim = uiState.preferences.rainCalibrationTrim,
+                            onRainTrimChanged = onUpdateRainCalibrationTrim,
+                            unit = uiState.preferences.windUnit,
+                            modifier = Modifier.weight(0.85f)
+                        )
+                    }
+                }
+            } else {
+                item(key = "hero_wind_card") {
+                    HeroWindTelemetryCard(
+                        stationName = prefs.stationConnection.displayName,
+                        streamStatus = uiState.streamStatus,
+                        unit = uiState.preferences.windUnit,
+                        openTerrainTrim = uiState.preferences.openTerrainTrim,
+                        siteCalibration = uiState.preferences.siteCalibration,
+                        thresholdMph = uiState.preferences.gustThresholdMph,
+                        alertsEnabled = uiState.preferences.alertsEnabled,
+                        arrowColorHex = uiState.preferences.widgetCustomization.effectiveArrowColorHex,
+                        liveWindTickFlow = liveWindTickFlow,
+                        recentSamplesFlow = recentSamplesFlow,
+                        isCompass10mModeFlow = isCompass10mModeFlow,
+                        onSelectCompass10mMode = onSelectCompass10mMode,
+                        onSelectUnit = onSelectUnit,
+                        onOpenHistory = onOpenHistory
+                    )
+                }
+
+                item(key = "open_terrain_wind_card") {
+                    OpenTerrainWindCard(
+                        liveWindTickFlow = liveWindTickFlow,
+                        unit = uiState.preferences.windUnit,
+                        openTerrainTrim = uiState.preferences.openTerrainTrim,
+                        thresholdMph = uiState.preferences.gustThresholdMph,
+                        alertsEnabled = uiState.preferences.alertsEnabled,
+                        onTrimChanged = onUpdateOpenTerrainTrim,
+                        siteCalibration = uiState.preferences.siteCalibration
+                    )
+                }
+
+                item(key = "gust_analytics_card") {
+                    GustAnalyticsCard(
+                        gustDistribution24h = uiState.gustDistribution24h,
+                        windDistribution24h = uiState.windDistribution24h,
+                        peak24hGustMph = uiState.peak24hGustMph,
+                        peak24hWindMph = uiState.peak24hWindMph,
+                        adjustedGustDistribution24h = uiState.adjustedGustDistribution24h,
+                        adjustedWindDistribution24h = uiState.adjustedWindDistribution24h,
+                        adjustedPeak24hGustMph = uiState.adjustedPeak24hGustMph,
+                        adjustedPeak24hWindMph = uiState.adjustedPeak24hWindMph,
+                        openTerrainTrim = uiState.preferences.openTerrainTrim,
+                        stationName = prefs.stationConnection.displayName,
+                        sampleCount24h = uiState.sampleCount24h,
+                        unit = uiState.preferences.windUnit,
+                        thresholdMph = uiState.preferences.gustThresholdMph
+                    )
+                }
+
+                item(key = "live_rolling_wind_rose_card") {
+                    LiveRollingWindRoseCard(
+                        points = uiState.dashboardRollingRosePoints,
+                        activeWindow = uiState.dashboardRoseWindow,
+                        unit = uiState.preferences.windUnit,
+                        isLoading = uiState.isStormLoading && uiState.dashboardRollingRosePoints.isEmpty(),
+                        liveWindTickFlow = liveWindTickFlow,
+                        onSelectWindow = onSelectRollingRoseWindow
+                    )
+                }
+
+                item(key = "station_conditions") {
+                    StationConditionsSection(
+                        telemetry = uiState.telemetry,
+                        stormSummary = uiState.stormSummary,
+                        todayCalibratedRainBaseIn = uiState.todayCalibratedRainBaseIn,
+                        openTerrainTrim = uiState.preferences.openTerrainTrim,
+                        siteCalibration = uiState.preferences.siteCalibration,
+                        stationConnection = uiState.preferences.stationConnection,
+                        rainCalibrationTrim = uiState.preferences.rainCalibrationTrim,
+                        onRainTrimChanged = onUpdateRainCalibrationTrim,
+                        unit = uiState.preferences.windUnit
+                    )
+                }
+            }
+
+            // Station Information & Telemetry Details moved cleanly below current station observations
+            item(key = "station_info_footer") {
+                StationInformationFooterCard(stationConnection = prefs.stationConnection)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveRollingWindRoseCard(
+    points: List<HistoryPoint>,
+    activeWindow: RollingWindWindow,
+    unit: WindUnit,
+    isLoading: Boolean,
+    liveWindTickFlow: StateFlow<LiveWindTick>,
+    onSelectWindow: (RollingWindWindow) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val subtitle = if (activeWindow == RollingWindWindow.ONE_HOUR) {
+        stringResource(R.string.live_wind_rose_subtitle_1h)
+    } else {
+        stringResource(R.string.live_wind_rose_subtitle_3h)
+    }
+
+    WindRoseCard(
+        points = points,
+        unit = unit,
+        windowSubtitle = subtitle,
+        isLoading = isLoading,
+        modifier = modifier,
+        title = stringResource(R.string.live_wind_rose_title),
+        metric = WindRoseMetric.SUSTAINED,
+        cardTestTag = "dashboard_live_wind_rose_card",
+        showCompactFooterMetrics = true,
+        liveWindTickFlow = liveWindTickFlow,
+        headerTrailingContent = {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                val windows = RollingWindWindow.entries
+                val selectedIndex = windows.indexOf(activeWindow).coerceAtLeast(0)
+                val segmentWidth = 42.dp
+                val slideOffset by animateDpAsState(
+                    targetValue = segmentWidth * selectedIndex,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    ),
+                    label = "rollingRoseWindowSlide"
+                )
+                Box(modifier = Modifier.padding(3.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .offset(x = slideOffset)
+                            .width(segmentWidth)
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(MaterialTheme.colorScheme.primary)
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        windows.forEach { window ->
+                            val selected = window == activeWindow
+                            Box(
+                                modifier = Modifier
+                                    .width(segmentWidth)
+                                    .height(28.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { onSelectWindow(window) }
+                                    .testTag("dashboard_rose_${window.label.lowercase(Locale.US)}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = window.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = TelemetryMonoFontFamily,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun StationInformationFooterCard(
+    stationConnection: StationConnectionConfig,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("station_info_footer_card"),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "Station Information",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = "Real-time 1-second updates from 3-second Tempest rapid wind",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                FooterMetaColumn(
+                    "Station",
+                    stationConnection.stationId?.toString() ?: StationConfig.UNCONFIGURED_PLACEHOLDER
+                )
+                FooterMetaColumn(
+                    "Device",
+                    stationConnection.deviceId?.toString() ?: StationConfig.UNCONFIGURED_PLACEHOLDER
+                )
+                FooterMetaColumn(
+                    "Sensor",
+                    stationConnection.sensorSerial.ifBlank { StationConfig.UNCONFIGURED_PLACEHOLDER }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FooterMetaColumn(label: String, value: String) {
+    Column {
+        Text(
+            text = label.uppercase(Locale.US),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontFamily = TelemetryMonoFontFamily,
+                fontWeight = FontWeight.SemiBold
+            ),
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
+private fun HeroWindTelemetryCard(
+    stationName: String,
+    streamStatus: StreamStatus,
+    unit: WindUnit,
+    openTerrainTrim: Double,
+    siteCalibration: SiteCalibrationConfig,
+    thresholdMph: Double,
+    alertsEnabled: Boolean,
+    arrowColorHex: Long,
+    liveWindTickFlow: StateFlow<LiveWindTick>,
+    recentSamplesFlow: StateFlow<List<WindSample>>,
+    isCompass10mModeFlow: StateFlow<Boolean>,
+    onSelectCompass10mMode: (Boolean) -> Unit,
+    onSelectUnit: (WindUnit) -> Unit,
+    onOpenHistory: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val is10mMode by isCompass10mModeFlow.collectAsStateWithLifecycle()
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outline
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // Card Top Header: Station Name + Raw|10m toggle + mph|kt toggle on top row; Live Stream 1s clock + Trends ↗ on sub-row
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stationName,
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontSize = 17.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.3).sp
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    Spacer(modifier = Modifier.width(6.dp))
+
+                    CompassScalePillToggle(
+                        is10mMode = is10mMode,
+                        onSelect10mMode = onSelectCompass10mMode,
+                        testTagPrefix = "dashboard_compass_scale"
+                    )
+
+                    Spacer(modifier = Modifier.width(6.dp))
+
+                    UnitPillToggle(
+                        selectedUnit = unit,
+                        onSelectUnit = onSelectUnit,
+                        testTagPrefix = "dashboard_unit",
+                        compact = true
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                // Sub-row: Isolated 1-second clock slot on the left, Trends ↗ link cleanly aligned on the right
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LiveStreamClockSlot(
+                        status = streamStatus,
+                        liveWindTickFlow = liveWindTickFlow,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onOpenHistory)
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                            .testTag("card_trends_link"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Trends",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.NorthEast,
+                            contentDescription = "Open Trends",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // Isolated 1-second All-in-One Circular Compass Dial slot
+            LiveCompassDialSlot(
+                liveWindTickFlow = liveWindTickFlow,
+                is10mMode = is10mMode,
+                openTerrainTrim = openTerrainTrim,
+                siteCalibration = siteCalibration,
+                thresholdMph = thresholdMph,
+                unit = unit,
+                compassArrowColor = Color(arrowColorHex),
+                modifier = Modifier.widthIn(max = 310.dp)
+            )
+
+            Spacer(modifier = Modifier.height(18.dp))
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Isolated Peak Gust, Lull, and 1m Avg slot
+            LiveWindMetricsSlot(
+                liveWindTickFlow = liveWindTickFlow,
+                is10mMode = is10mMode,
+                openTerrainTrim = openTerrainTrim,
+                siteCalibration = siteCalibration,
+                alertsEnabled = alertsEnabled,
+                thresholdMph = thresholdMph,
+                unit = unit
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Isolated Mini Recent Gust History Bar slot
+            LiveRecentGustBarSlot(
+                recentSamplesFlow = recentSamplesFlow,
+                is10mMode = is10mMode,
+                openTerrainTrim = openTerrainTrim,
+                siteCalibration = siteCalibration,
+                thresholdMph = thresholdMph,
+                unit = unit
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiveStreamClockSlot(
+    status: StreamStatus,
+    liveWindTickFlow: StateFlow<LiveWindTick>,
+    modifier: Modifier = Modifier
+) {
+    val tick by liveWindTickFlow.collectAsStateWithLifecycle()
+    StreamStatusInline(
+        status = status,
+        lastUpdatedMs = tick.lastUpdatedMs,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun LiveCompassDialSlot(
+    liveWindTickFlow: StateFlow<LiveWindTick>,
+    is10mMode: Boolean,
+    openTerrainTrim: Double,
+    siteCalibration: SiteCalibrationConfig,
+    thresholdMph: Double,
+    unit: WindUnit,
+    compassArrowColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val tick by liveWindTickFlow.collectAsStateWithLifecycle()
+    val dirDeg = tick.directionDeg.roundToInt()
+    val displaySpeedMph = if (is10mMode) {
+        tick.speedMph.coerceAtLeast(0.0) * compass10mSustainedMultiplier(
+            directionDeg = dirDeg,
+            userCalibrationTrim = openTerrainTrim,
+            siteCalibration = siteCalibration,
+            directionAlreadyCorrected = true
+        )
+    } else {
+        tick.speedMph
+    }
+    val displayGustMph = if (is10mMode) {
+        maxOf(
+            tick.gustMph.coerceAtLeast(0.0) * compass10mGustMultiplier(
+                directionDeg = dirDeg,
+                userCalibrationTrim = openTerrainTrim,
+                siteCalibration = siteCalibration,
+                directionAlreadyCorrected = true
+            ),
+            displaySpeedMph
+        )
+    } else {
+        tick.gustMph
+    }
+    val beaufortSubtitle = if (is10mMode) {
+        stringResource(R.string.compass_10m_open_est_format, beaufortDescriptionForMph(displaySpeedMph))
+    } else {
+        tick.beaufortDescription
+    }
+    AllInOneCompassDial(
+        windSpeedMph = displaySpeedMph,
+        gustMph = displayGustMph,
+        thresholdMph = thresholdMph,
+        windDirectionDeg = tick.directionDeg,
+        unit = unit,
+        beaufortText = beaufortSubtitle,
+        compassArrowColor = compassArrowColor,
+        is10mSubtitleAccent = is10mMode,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun LiveWindMetricsSlot(
+    liveWindTickFlow: StateFlow<LiveWindTick>,
+    is10mMode: Boolean,
+    openTerrainTrim: Double,
+    siteCalibration: SiteCalibrationConfig,
+    alertsEnabled: Boolean,
+    thresholdMph: Double,
+    unit: WindUnit
+) {
+    val tick by liveWindTickFlow.collectAsStateWithLifecycle()
+    val dirDeg = tick.directionDeg.roundToInt()
+    val sustainedMult = if (is10mMode) {
+        compass10mSustainedMultiplier(dirDeg, openTerrainTrim, siteCalibration, directionAlreadyCorrected = true)
+    } else {
+        1.0
+    }
+    val gustMult = if (is10mMode) {
+        compass10mGustMultiplier(dirDeg, openTerrainTrim, siteCalibration, directionAlreadyCorrected = true)
+    } else {
+        1.0
+    }
+
+    val targetAvgMph = tick.avg1mMph.coerceAtLeast(0.0) * sustainedMult
+    val targetLullMph = tick.lullMph.coerceAtLeast(0.0) * sustainedMult
+    val targetLiveMph = tick.speedMph.coerceAtLeast(0.0) * sustainedMult
+    val targetGustMph = if (is10mMode) {
+        maxOf(tick.gustMph.coerceAtLeast(0.0) * gustMult, targetLiveMph, targetAvgMph)
+    } else {
+        tick.gustMph
+    }
+
+    val gustExceeded = alertsEnabled && targetGustMph >= thresholdMph
+
+    val animatedGustMph by animateFloatAsState(
+        targetValue = targetGustMph.toFloat(),
+        animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+        label = "animatedPeakGustMph"
+    )
+    val animatedLullMph by animateFloatAsState(
+        targetValue = targetLullMph.toFloat(),
+        animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+        label = "animatedLullMph"
+    )
+    val animatedAvgMph by animateFloatAsState(
+        targetValue = targetAvgMph.toFloat(),
+        animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+        label = "animatedAvg1mMph"
+    )
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        QuickWindMetricTile(
+            label = stringResource(R.string.wind_gust_label),
+            value = String.format(Locale.US, "%.1f", unit.convertFromMph(animatedGustMph.toDouble())),
+            unitLabel = unit.label,
+            accentColor = if (gustExceeded) AlertCrimson else GustAmber,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("metric_peak_gust")
+        )
+        QuickWindMetricTile(
+            label = stringResource(R.string.wind_lull_label),
+            value = String.format(Locale.US, "%.1f", unit.convertFromMph(animatedLullMph.toDouble())),
+            unitLabel = unit.label,
+            accentColor = MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("metric_lull")
+        )
+        QuickWindMetricTile(
+            label = stringResource(R.string.wind_avg_label),
+            value = String.format(Locale.US, "%.1f", unit.convertFromMph(animatedAvgMph.toDouble())),
+            unitLabel = unit.label,
+            accentColor = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("metric_avg")
+        )
+    }
+}
+
+@Composable
+private fun LiveRecentGustBarSlot(
+    recentSamplesFlow: StateFlow<List<WindSample>>,
+    is10mMode: Boolean,
+    openTerrainTrim: Double,
+    siteCalibration: SiteCalibrationConfig,
+    thresholdMph: Double,
+    unit: WindUnit
+) {
+    val samples by recentSamplesFlow.collectAsStateWithLifecycle()
+    val displaySamples = remember(samples, is10mMode, openTerrainTrim, siteCalibration) {
+        if (!is10mMode) {
+            samples
+        } else {
+            samples.map { sample ->
+                val sustMult = compass10mSustainedMultiplier(
+                    sample.directionDeg,
+                    openTerrainTrim,
+                    siteCalibration,
+                    directionAlreadyCorrected = true
+                )
+                val gustMult = compass10mGustMultiplier(
+                    sample.directionDeg,
+                    openTerrainTrim,
+                    siteCalibration,
+                    directionAlreadyCorrected = true
+                )
+                val scaledSustained = sample.sustainedMph.coerceAtLeast(0.0) * sustMult
+                val scaledGust = maxOf(
+                    sample.gustMph.coerceAtLeast(0.0) * gustMult,
+                    scaledSustained
+                )
+                val scaledLull = (sample.lullMph.coerceAtLeast(0.0) * sustMult).coerceAtMost(scaledSustained)
+                sample.copy(
+                    sustainedMph = scaledSustained,
+                    gustMph = scaledGust,
+                    lullMph = scaledLull
+                )
+            }
+        }
+    }
+    RecentGustHistoryBar(
+        samples = displaySamples,
+        thresholdMph = thresholdMph,
+        unit = unit
+    )
+}
+
+@Composable
+private fun QuickWindMetricTile(
+    label: String,
+    value: String,
+    unitLabel: String,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.background.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = label.uppercase(Locale.US),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontFamily = TelemetryMonoFontFamily,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = accentColor
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(
+                    text = unitLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 2.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StationConditionsSection(
+    telemetry: WindTelemetry,
+    stormSummary: StormTelemetrySummary,
+    todayCalibratedRainBaseIn: Double,
+    openTerrainTrim: Double,
+    siteCalibration: SiteCalibrationConfig,
+    stationConnection: StationConnectionConfig,
+    rainCalibrationTrim: Double,
+    onRainTrimChanged: (Double) -> Unit,
+    unit: WindUnit,
+    modifier: Modifier = Modifier
+) {
+    val t = telemetry
+    val estOpenSustainedMph = remember(t.windAvg1mMph, t.windGustMph, t.windDirectionDeg, openTerrainTrim, siteCalibration) {
+        estimateOpenTerrainWind(
+            rawWindMph = t.windAvg1mMph,
+            rawGustMph = t.windGustMph,
+            directionDeg = t.windDirectionDeg,
+            userCalibrationTrim = openTerrainTrim,
+            siteCalibration = siteCalibration,
+            directionAlreadyCorrected = true
+        ).estSustainedMph
+    }
+    val baseThermalIndex = remember(
+        t.airTempF,
+        t.windAvg1mMph,
+        t.relativeHumidityPct,
+        estOpenSustainedMph,
+        t.solarRadiationWm2
+    ) {
+        calculateThermalComfortIndex(
+            airTempF = t.airTempF,
+            windSpeedMph = t.windAvg1mMph,
+            relativeHumidityPct = t.relativeHumidityPct,
+            openTerrainWindMph = estOpenSustainedMph,
+            solarRadiationWm2 = t.solarRadiationWm2
+        )
+    }
+    val airDensityKgM3 = remember(t.airTempF, t.relativeHumidityPct, t.stationPressureMb) {
+        calculateAirDensityKgM3(
+            airTempF = t.airTempF,
+            relativeHumidityPct = t.relativeHumidityPct,
+            stationPressureMb = t.stationPressureMb
+        )
+    }
+    val batteryHealth = remember(t.batteryVolts, t.solarRadiationWm2) {
+        resolveBatteryHealthStatus(
+            batteryVolts = t.batteryVolts,
+            solarRadiationWm2 = t.solarRadiationWm2
+        )
+    }
+    val effectiveRain12HrIn = if (stormSummary.rainAccum12HrIn > 0.0 || stormSummary.windPoints.isNotEmpty()) {
+        stormSummary.rainAccum12HrIn
+    } else {
+        t.rainTodayIn
+    }
+    val rainPhaseAnalysis = remember(
+        t.airTempF,
+        t.wetBulbTempF,
+        t.dewPointF,
+        t.deltaTF,
+        stormSummary.liveRainRateInHr,
+        stormSummary.dewPointDelta1HrF,
+        stormSummary.tempDeltaF,
+        stormSummary.interval.label,
+        t.solarRadiationWm2,
+        effectiveRain12HrIn,
+        t.windAvg1mMph,
+        stormSummary.isHapticPrecipOnsetActive,
+        stormSummary.isDewPointSpreadNarrowing,
+        stormSummary.isValleyColdPool,
+        t.windDirectionDeg,
+        stormSummary.pressureDelta3HrInHg,
+        siteCalibration
+    ) {
+        classifyPrecipitationPhase(
+            airTempF = t.airTempF,
+            wetBulbTempF = t.wetBulbTempF,
+            dewPointF = t.dewPointF,
+            deltaTF = t.deltaTF,
+            rainRateInHr = stormSummary.liveRainRateInHr,
+            dewPointDelta1HrF = stormSummary.dewPointDelta1HrF,
+            tempDeltaF = stormSummary.tempDeltaF,
+            windowLabel = stormSummary.interval.label,
+            solarRadiationWm2 = t.solarRadiationWm2,
+            rainAccum12HrIn = effectiveRain12HrIn,
+            rawAvgWindMph = t.windAvg1mMph,
+            isHapticPrecipOnsetActive = stormSummary.isHapticPrecipOnsetActive,
+            isDewPointSpreadNarrowing = stormSummary.isDewPointSpreadNarrowing,
+            isValleyColdPool = stormSummary.isValleyColdPool,
+            windDirectionDeg = t.windDirectionDeg,
+            pressureDelta3HrInHg = stormSummary.pressureDelta3HrInHg,
+            siteCalibration = siteCalibration
+        )
+    }
+    val skyCoverEstimate = remember(
+        t.solarRadiationWm2,
+        rainPhaseAnalysis.cloudBaseStatus,
+        t.lastUpdatedMs / 60_000L,
+        stationConnection.effectiveLatitudeDeg,
+        stationConnection.effectiveLongitudeDeg,
+        stationConnection.effectiveTimezoneId
+    ) {
+        estimateSkyCover(
+            solarRadiationWm2 = t.solarRadiationWm2,
+            cloudBaseStatus = rainPhaseAnalysis.cloudBaseStatus,
+            timestampMs = t.lastUpdatedMs,
+            latitudeDeg = stationConnection.effectiveLatitudeDeg,
+            longitudeDeg = stationConnection.effectiveLongitudeDeg,
+            timezoneId = stationConnection.effectiveTimezoneId
+        )
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.station_sensors_title),
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.padding(horizontal = 2.dp)
+        )
+
+        // Dedicated Live Feels Like / Wind Chill Index Card (reads 1m/live wind locally without recomposing static tiles)
+        FeelsLikeWindChillCard(
+            thermalIndex = baseThermalIndex,
+            humidityPct = t.relativeHumidityPct,
+            solarRadiationWm2 = t.solarRadiationWm2,
+            unit = unit,
+            surfaceHazard = rainPhaseAnalysis.surfaceHazard,
+            isValleyColdPool = stormSummary.isValleyColdPool,
+            isColdAirAdvection = stormSummary.isColdAirAdvection
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            SensorTile(
+                icon = Icons.Rounded.DeviceThermostat,
+                title = "Temperature",
+                value = String.format(Locale.US, "%.1f°F", t.airTempF),
+                subtitle = "Feels like ${baseThermalIndex.indexTempF.roundToInt()}°F",
+                modifier = Modifier.weight(1f)
+            )
+            SensorTile(
+                icon = Icons.Rounded.Compress,
+                title = "Pressure",
+                value = String.format(Locale.US, "%.2f inHg", t.pressureInHg),
+                subtitle = String.format(
+                    Locale.US,
+                    "%s • %.2f kg/m³",
+                    t.pressureTrend.replaceFirstChar { it.uppercase() },
+                    airDensityKgM3
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("dashboard_pressure_tile")
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            SensorTile(
+                icon = Icons.Rounded.WaterDrop,
+                title = "Humidity",
+                value = "${t.relativeHumidityPct}%",
+                subtitle = String.format(Locale.US, "Dew pt %.0f°F", t.dewPointF),
+                modifier = Modifier.weight(1f)
+            )
+            SensorTile(
+                icon = Icons.Rounded.WbSunny,
+                title = "UV & Solar",
+                value = String.format(Locale.US, "UV %.1f • %s", t.uvIndex, skyCoverEstimate.label),
+                subtitle = "${t.solarRadiationWm2} W/m²",
+                compactValueMarquee = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("dashboard_uv_solar_tile")
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            val rainSubtitle = when {
+                stormSummary.liveRainRateInHr >= 0.01 ->
+                    String.format(Locale.US, "%.2f in/hr · Haptic", stormSummary.liveRainRateInHr)
+                stormSummary.isHapticPrecipOnsetActive ->
+                    "Rain Onset · Haptic"
+                else -> "Tempest Haptic"
+            }
+            SensorTile(
+                icon = Icons.Rounded.WaterDrop,
+                title = "Rain Today",
+                value = String.format(Locale.US, "%.2f in", t.rainTodayIn),
+                subtitle = rainSubtitle,
+                trailingBadge = {
+                    PrecipitationTypePill(
+                        phase = rainPhaseAnalysis.activePhase,
+                        compact = true,
+                        modifier = Modifier.testTag("dashboard_rain_today_ptype_pill")
+                    )
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("dashboard_rain_today_tile")
+            )
+            val batteryHealthColor = when (batteryHealth) {
+                BatteryHealthStatus.SOLAR_CHARGING -> LiveEmerald
+                BatteryHealthStatus.NORMAL_RESERVE -> MaterialTheme.colorScheme.onSurfaceVariant
+                BatteryHealthStatus.LOW_VOLTAGE -> AlertCrimson
+            }
+            SensorTile(
+                icon = Icons.Rounded.BatteryChargingFull,
+                title = "Sensor Power",
+                value = String.format(Locale.US, "%.2f V", t.batteryVolts),
+                subtitle = batteryHealth.label,
+                subtitleColor = batteryHealthColor,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("dashboard_sensor_power_tile")
+            )
+        }
+
+        // Dedicated Gauge-Calibrated Rain Card directly underneath Rain Today (raw readings untouched)
+        DashboardCalibratedRainCard(
+            rawRainTodayIn = t.rainTodayIn,
+            rawLiveRainRateInHr = stormSummary.liveRainRateInHr,
+            todayCalibratedBaseIn = todayCalibratedRainBaseIn,
+            rainCalibrationTrim = rainCalibrationTrim,
+            onRainTrimChanged = onRainTrimChanged
+        )
+    }
+}
+
+@Composable
+private fun FeelsLikeWindChillCard(
+    thermalIndex: ThermalComfortIndex,
+    humidityPct: Int,
+    solarRadiationWm2: Int,
+    unit: WindUnit,
+    surfaceHazard: SurfaceHazardRisk = SurfaceHazardRisk.NONE,
+    isValleyColdPool: Boolean = false,
+    isColdAirAdvection: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val accentTint = when {
+        thermalIndex.mode == ThermalComfortMode.WIND_CHILL || thermalIndex.indexTempF < 40.0 ->
+            Color(0xFF38BDF8)
+        thermalIndex.mode == ThermalComfortMode.HEAT_INDEX || thermalIndex.indexTempF >= 85.0 ->
+            GustAmber
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val cardTitle = when (thermalIndex.mode) {
+        ThermalComfortMode.WIND_CHILL -> stringResource(R.string.wind_chill_index_title)
+        ThermalComfortMode.HEAT_INDEX -> stringResource(R.string.heat_index_title)
+        ThermalComfortMode.FEELS_LIKE -> stringResource(R.string.feels_like_index_title)
+    }
+    val headerIcon = if (thermalIndex.mode == ThermalComfortMode.WIND_CHILL || thermalIndex.indexTempF < 40.0) {
+        Icons.Rounded.AcUnit
+    } else {
+        Icons.Rounded.DeviceThermostat
+    }
+
+    val coldRegimeLabel = when {
+        isValleyColdPool -> "Valley Cold Pool"
+        isColdAirAdvection -> "Cold Air Advection"
+        else -> null
+    }
+    val hasBothSecondaryPills = surfaceHazard != SurfaceHazardRisk.NONE && coldRegimeLabel != null
+    val hasAnySecondaryPill = surfaceHazard != SurfaceHazardRisk.NONE || coldRegimeLabel != null
+    val deltaText = thermalIndex.effectLabel
+    val displayWind = unit.convertFromMph(thermalIndex.windSpeedMph)
+    val comfortFraction by animateFloatAsState(
+        targetValue = ((thermalIndex.indexTempF.toFloat() - 0f) / 105f).coerceIn(0.02f, 0.98f),
+        animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
+        label = "thermalComfortBarFrac"
+    )
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("feels_like_wind_chill_card"),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = headerIcon,
+                        contentDescription = cardTitle,
+                        tint = accentTint,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(7.dp))
+                    Text(
+                        text = cardTitle,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(6.dp))
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!hasBothSecondaryPills && surfaceHazard != SurfaceHazardRisk.NONE) {
+                        val hazardAccent = when (surfaceHazard) {
+                            SurfaceHazardRisk.BLACK_ICE -> AlertCrimson
+                            SurfaceHazardRisk.FROST -> Color(0xFF38BDF8)
+                            SurfaceHazardRisk.NONE -> accentTint
+                        }
+                        val hazardBorder = when (surfaceHazard) {
+                            SurfaceHazardRisk.BLACK_ICE -> GustAmber.copy(alpha = 0.60f)
+                            SurfaceHazardRisk.FROST -> Color(0xFF38BDF8).copy(alpha = 0.45f)
+                            SurfaceHazardRisk.NONE -> accentTint.copy(alpha = 0.35f)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = hazardAccent.copy(alpha = 0.15f),
+                            border = BorderStroke(1.dp, hazardBorder),
+                            modifier = Modifier.testTag("feels_like_surface_hazard_pill")
+                        ) {
+                            Text(
+                                text = surfaceHazard.compactPillLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 10.sp
+                                ),
+                                color = hazardAccent,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    if (!hasBothSecondaryPills && coldRegimeLabel != null) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xFF38BDF8).copy(alpha = 0.13f),
+                            border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.42f)),
+                            modifier = Modifier.testTag("feels_like_cold_regime_pill")
+                        ) {
+                            Text(
+                                text = coldRegimeLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 10.sp
+                                ),
+                                color = Color(0xFF38BDF8),
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = accentTint.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, accentTint.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = thermalIndex.advisory,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = if (hasAnySecondaryPill) 10.sp else 11.sp
+                            ),
+                            color = accentTint,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(
+                                horizontal = if (hasAnySecondaryPill) 7.dp else 10.dp,
+                                vertical = if (hasAnySecondaryPill) 3.dp else 4.dp
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (hasBothSecondaryPills && coldRegimeLabel != null) {
+                val hazardAccent = when (surfaceHazard) {
+                    SurfaceHazardRisk.BLACK_ICE -> AlertCrimson
+                    SurfaceHazardRisk.FROST -> Color(0xFF38BDF8)
+                    SurfaceHazardRisk.NONE -> accentTint
+                }
+                val hazardBorder = when (surfaceHazard) {
+                    SurfaceHazardRisk.BLACK_ICE -> GustAmber.copy(alpha = 0.60f)
+                    SurfaceHazardRisk.FROST -> Color(0xFF38BDF8).copy(alpha = 0.45f)
+                    SurfaceHazardRisk.NONE -> accentTint.copy(alpha = 0.35f)
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = hazardAccent.copy(alpha = 0.15f),
+                        border = BorderStroke(1.dp, hazardBorder),
+                        modifier = Modifier.testTag("feels_like_surface_hazard_pill")
+                    ) {
+                        Text(
+                            text = surfaceHazard.compactPillLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 10.sp
+                            ),
+                            color = hazardAccent,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0xFF38BDF8).copy(alpha = 0.13f),
+                        border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.42f)),
+                        modifier = Modifier.testTag("feels_like_cold_regime_pill")
+                    ) {
+                        Text(
+                            text = coldRegimeLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 10.sp
+                            ),
+                            color = Color(0xFF38BDF8),
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = String.format(Locale.US, "%.1f°F", thermalIndex.indexTempF),
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontFamily = TelemetryMonoFontFamily,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.testTag("feels_like_index_value")
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = deltaText,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = accentTint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Thermal Spectrum Bar (0°F Cold -> 105°F Hot) with live indicator dot
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(12.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color(0xFF38BDF8),
+                                    LiveEmerald,
+                                    GustAmber,
+                                    AlertCrimson
+                                )
+                            )
+                        )
+                )
+                val markerOffsetX = (maxWidth - 12.dp) * comfortFraction
+                Box(
+                    modifier = Modifier
+                        .padding(start = markerOffsetX)
+                        .size(12.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.onSurface)
+                        .padding(2.dp)
+                        .clip(CircleShape)
+                        .background(accentTint)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Live Input Telemetry Breakdown
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = String.format(Locale.US, "Air %.1f°F", thermalIndex.airTempF),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = TelemetryMonoFontFamily),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = String.format(Locale.US, "Wind %.1f %s", displayWind, unit.label),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = TelemetryMonoFontFamily),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "RH $humidityPct%",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = TelemetryMonoFontFamily),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "$solarRadiationWm2 W/m²",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = TelemetryMonoFontFamily),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SensorTile(
+    icon: ImageVector,
+    title: String,
+    value: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    subtitleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    compactValueMarquee: Boolean = false,
+    trailingBadge: (@Composable () -> Unit)? = null
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = if (trailingBadge != null) 12.dp else 14.dp, vertical = 14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = title,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (trailingBadge != null) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    trailingBadge()
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = value,
+                style = if (compactValueMarquee) {
+                    MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = TelemetryMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.5.sp,
+                        letterSpacing = (-0.25).sp
+                    )
+                } else {
+                    MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = TelemetryMonoFontFamily,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false,
+                modifier = if (compactValueMarquee) {
+                    Modifier
+                        .fillMaxWidth()
+                        .basicMarquee(
+                            iterations = Int.MAX_VALUE,
+                            initialDelayMillis = 1200,
+                            velocity = 36.dp
+                        )
+                } else {
+                    Modifier
+                }
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = subtitleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+
+================================================================================
+SECTION 2A: TOPOGRAPHIC GPS CALIBRATION ENGINE
+File: app/src/main/java/com/example/data/TopographicCalibrationEngine.kt
+================================================================================
+
+package com.example.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.asin
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+data class TopographicCalibrationOutcome(
+    val updatedConfig: SiteCalibrationConfig,
+    val stationElevationMeters: Double,
+    val maxRidgeReliefMeters: Double,
+    val detectedRidgeSectors: List<CompassSector8>,
+    val detectedValleySectors: List<CompassSector8>,
+    val coldPoolAutoEnabled: Boolean
+)
+
+/**
+ * Automatic GPS & Topographic Calibration engine using the free Open-Meteo Elevation API.
+ * Queries the station's coordinates plus 8 surrounding compass points (N, NE, E, SE, S, SW, W, NW)
+ * at 1 km and 2 km radii in a single batch HTTP request to classify surrounding terrain and
+ * auto-configure 10m wind exposure multipliers and Valley Cold Pool detection.
+ */
+object TopographicCalibrationEngine {
+
+    private const val EARTH_RADIUS_KM = 6371.0088
+    private const val INNER_RADIUS_KM = 1.0
+    private const val OUTER_RADIUS_KM = 2.0
+    const val COLD_POOL_RELIEF_THRESHOLD_METERS = 25.0
+    private const val METERS_TO_FEET = 3.28084
+
+    data class LatLon(val latDeg: Double, val lonDeg: Double)
+
+    /**
+     * Computes destination coordinates on a sphere from (latDeg, lonDeg) along bearingDeg (0=N, 90=E)
+     * at distanceKm.
+     */
+    fun destinationPoint(
+        latDeg: Double,
+        lonDeg: Double,
+        bearingDeg: Double,
+        distanceKm: Double
+    ): LatLon {
+        val angularDist = distanceKm / EARTH_RADIUS_KM
+        val bearingRad = Math.toRadians(bearingDeg)
+        val lat1 = Math.toRadians(latDeg)
+        val lon1 = Math.toRadians(lonDeg)
+
+        val sinLat1 = sin(lat1)
+        val cosLat1 = cos(lat1)
+        val sinAd = sin(angularDist)
+        val cosAd = cos(angularDist)
+
+        val sinLat2 = (sinLat1 * cosAd + cosLat1 * sinAd * cos(bearingRad)).coerceIn(-1.0, 1.0)
+        val lat2 = asin(sinLat2)
+        val y = sin(bearingRad) * sinAd * cosLat1
+        val x = cosAd - sinLat1 * sinLat2
+        val lon2 = lon1 + atan2(y, x)
+
+        val normLonDeg = ((((Math.toDegrees(lon2) + 540.0) % 360.0) + 360.0) % 360.0) - 180.0
+        val clampedLatDeg = Math.toDegrees(lat2).coerceIn(-89.999, 89.999)
+        return LatLon(clampedLatDeg, normLonDeg)
+    }
+
+    /**
+     * Builds the 17-point coordinate sampling grid:
+     * - Index 0: station coordinates
+     * - Indices 1..8: N, NE, E, SE, S, SW, W, NW at 1 km
+     * - Indices 9..16: N, NE, E, SE, S, SW, W, NW at 2 km
+     */
+    fun buildSamplingGrid(latDeg: Double, lonDeg: Double): List<LatLon> {
+        val points = ArrayList<LatLon>(17)
+        points.add(LatLon(latDeg, lonDeg))
+        for (sector in CompassSector8.entries) {
+            points.add(destinationPoint(latDeg, lonDeg, sector.centerDeg.toDouble(), INNER_RADIUS_KM))
+        }
+        for (sector in CompassSector8.entries) {
+            points.add(destinationPoint(latDeg, lonDeg, sector.centerDeg.toDouble(), OUTER_RADIUS_KM))
+        }
+        return points
+    }
+
+    /**
+     * Pure topographic classifier mapping the 17 elevation samples (in meters) plus station sensor AGL
+     * into a complete [SiteCalibrationConfig].
+     */
+    fun computeGpsTopographicCalibration(
+        stationId: Long?,
+        stationElevationFallbackMeters: Double?,
+        sensorAglMeters: Double?,
+        elevations17Meters: List<Double>,
+        existingCalibration: SiteCalibrationConfig = SiteCalibrationConfig(),
+        preserveLocalObstructions: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
+    ): TopographicCalibrationOutcome {
+        require(elevations17Meters.size == 17) {
+            "Expected 17 elevation samples (station + 8x1km + 8x2km), received ${elevations17Meters.size}"
+        }
+        val demStationElev = elevations17Meters[0].takeIf { it.isFinite() }
+        val baseStationElevM = demStationElev
+            ?: stationElevationFallbackMeters?.takeIf { it.isFinite() }
+            ?: 0.0
+
+        val sectorMap = LinkedHashMap<CompassSector8, SectorSiteCalibration>(8)
+        var maxRidgeReliefM = 0.0
+
+        CompassSector8.entries.forEachIndexed { idx, sector ->
+            val elev1Km = elevations17Meters[1 + idx].takeIf { it.isFinite() } ?: baseStationElevM
+            val elev2Km = elevations17Meters[9 + idx].takeIf { it.isFinite() } ?: baseStationElevM
+            val delta1Km = elev1Km - baseStationElevM
+            val delta2Km = elev2Km - baseStationElevM
+            val maxDelta = max(delta1Km, delta2Km)
+            val minDelta = min(delta1Km, delta2Km)
+            val avgDelta = (delta1Km + delta2Km) / 2.0
+
+            if (maxDelta > maxRidgeReliefM) {
+                maxRidgeReliefM = maxDelta
+            }
+
+            val macroTerrain = when {
+                maxDelta >= COLD_POOL_RELIEF_THRESHOLD_METERS || avgDelta >= 20.0 ->
+                    MacroTerrainType.MOUNTAIN_RIDGE
+                minDelta <= -20.0 || avgDelta <= -15.0 ->
+                    MacroTerrainType.VALLEY_HOLLOW
+                max(abs(delta1Km), abs(delta2Km)) >= 8.0 ->
+                    MacroTerrainType.ROLLING_HILLS
+                else ->
+                    MacroTerrainType.OPEN_PLAIN
+            }
+
+            val previousSector = existingCalibration.sectorCalibration(sector)
+            val localObs = if (preserveLocalObstructions) {
+                previousSector.localObstruction
+            } else {
+                LocalObstructionType.NONE_OPEN
+            }
+            val proximity = if (preserveLocalObstructions) {
+                previousSector.proximity
+            } else {
+                ObstructionProximity.CLOSE_TALL
+            }
+
+            sectorMap[sector] = SectorSiteCalibration(
+                macroTerrain = macroTerrain,
+                localObstruction = localObs,
+                proximity = proximity,
+                manualMultiplierOverride = null,
+                gpsElevationDelta1KmM = (delta1Km * 10.0).roundToInt() / 10.0,
+                gpsElevationDelta2KmM = (delta2Km * 10.0).roundToInt() / 10.0
+            )
+        }
+
+        val coldPoolAutoEnabled = maxRidgeReliefM > COLD_POOL_RELIEF_THRESHOLD_METERS
+        val measuredReliefFt = (((maxRidgeReliefM * METERS_TO_FEET) / 25.0).roundToInt() * 25)
+            .coerceIn(
+                ValleyColdPoolConfig.MIN_ELEVATION_OFFSET_FT,
+                ValleyColdPoolConfig.MAX_ELEVATION_OFFSET_FT
+            )
+
+        val updatedValleyConfig = if (coldPoolAutoEnabled) {
+            existingCalibration.valleyColdPool.copy(
+                enabled = true,
+                elevationOffsetFt = measuredReliefFt
+            )
+        } else {
+            existingCalibration.valleyColdPool.copy(
+                enabled = false
+            )
+        }
+
+        val resolvedAgl = sensorAglMeters?.takeIf { it.isFinite() && it > 0.0 }
+            ?: existingCalibration.sensorAglMeters
+
+        val updatedConfig = existingCalibration.copy(
+            sectorCalibrations = sectorMap,
+            sensorAglMeters = resolvedAgl,
+            stationElevationMeters = (baseStationElevM * 10.0).roundToInt() / 10.0,
+            detectedMaxRidgeReliefMeters = (maxRidgeReliefM * 10.0).roundToInt() / 10.0,
+            gpsAutoCalibrated = true,
+            gpsAutoCalibratedStationId = stationId,
+            gpsAutoCalibratedAtMs = nowMs,
+            hasManualEdits = false,
+            valleyColdPool = updatedValleyConfig
+        )
+
+        return TopographicCalibrationOutcome(
+            updatedConfig = updatedConfig,
+            stationElevationMeters = baseStationElevM,
+            maxRidgeReliefMeters = maxRidgeReliefM,
+            detectedRidgeSectors = updatedConfig.mountainRidgeSectors,
+            detectedValleySectors = updatedConfig.valleyHollowSectors,
+            coldPoolAutoEnabled = coldPoolAutoEnabled
+        )
+    }
+
+    /**
+     * Queries the free Open-Meteo Elevation API for the station coordinates plus 8 surrounding
+     * compass points at ~1 km and ~2 km radii, then returns the computed topographic calibration.
+     */
+    suspend fun fetchAndComputeGpsCalibration(
+        okHttpClient: OkHttpClient,
+        stationConnection: StationConnectionConfig,
+        existingCalibration: SiteCalibrationConfig = SiteCalibrationConfig(),
+        preserveLocalObstructions: Boolean = false
+    ): Result<TopographicCalibrationOutcome> = withContext(Dispatchers.IO) {
+        runCatching {
+            val lat = stationConnection.latitudeDeg?.takeIf { it.isFinite() && it in -90.0..90.0 }
+                ?: error("Station GPS coordinates unavailable")
+            val lon = stationConnection.longitudeDeg?.takeIf { it.isFinite() && it in -180.0..180.0 }
+                ?: error("Station GPS coordinates unavailable")
+
+            val grid = buildSamplingGrid(lat, lon)
+            val latsParam = grid.joinToString(",") { String.format(Locale.US, "%.5f", it.latDeg) }
+            val lonsParam = grid.joinToString(",") { String.format(Locale.US, "%.5f", it.lonDeg) }
+            val url = "https://api.open-meteo.com/v1/elevation?latitude=$latsParam&longitude=$lonsParam"
+
+            val timedClient = okHttpClient.newBuilder()
+                .connectTimeout(12, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .build()
+
+            val request = Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .get()
+                .build()
+
+            timedClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    error("Open-Meteo Elevation API returned HTTP ${response.code}")
+                }
+                val body = response.body?.string().orEmpty()
+                if (body.isBlank()) error("Empty elevation response")
+                val json = JSONObject(body)
+                val elevArr = json.optJSONArray("elevation")
+                    ?: error("Missing elevation array in Open-Meteo response")
+                if (elevArr.length() < 17) {
+                    error("Incomplete elevation response (${elevArr.length()}/17 points)")
+                }
+                val elevations = List(17) { idx ->
+                    elevArr.optDouble(idx, stationConnection.elevationMeters ?: 0.0)
+                }
+                computeGpsTopographicCalibration(
+                    stationId = stationConnection.stationId,
+                    stationElevationFallbackMeters = stationConnection.elevationMeters,
+                    sensorAglMeters = stationConnection.sensorAglMeters,
+                    elevations17Meters = elevations,
+                    existingCalibration = existingCalibration,
+                    preserveLocalObstructions = preserveLocalObstructions
+                )
+            }
+        }
+    }
+}
+
+
+================================================================================
+SECTION 2B: DYNAMIC WIND EXPOSURE & RAIN CALIBRATION ENGINE
+File: app/src/main/java/com/example/data/WeatherFlowModels.kt (Calibration Core)
+================================================================================
+
+enum class CompassSector8(val label: String, val centerDeg: Int) {
+    N("N", 0),
+    NE("NE", 45),
+    E("E", 90),
+    SE("SE", 135),
+    S("S", 180),
+    SW("SW", 225),
+    W("W", 270),
+    NW("NW", 315);
+
+    companion object {
+        fun fromDegrees(directionDeg: Int): CompassSector8 {
+            val norm = ((directionDeg % 360) + 360) % 360
+            val idx = ((norm / 45.0) + 0.5).toInt() % 8
+            return entries[idx]
+        }
+    }
+}
+
+/**
+ * Macro-scale terrain categories (1–5 km radius) parameterized strictly by standard WMO
+ * aerodynamic surface roughness length (z0 in meters) and characteristic slope when GPS
+ * elevation relief has not yet been sampled.
+ */
+enum class MacroTerrainType(
+    val label: String,
+    val shortLabel: String,
+    val roughnessLengthM: Double,
+    val fallbackReliefSlope: Double
+) {
+    OPEN_PLAIN("Open Plain", "Open Plain", roughnessLengthM = 0.03, fallbackReliefSlope = 0.000),
+    ROLLING_HILLS("Rolling Hills", "Hills", roughnessLengthM = 0.08, fallbackReliefSlope = 0.015),
+    MOUNTAIN_RIDGE("Mountain / Ridge", "Ridge", roughnessLengthM = 0.14, fallbackReliefSlope = 0.055),
+    VALLEY_HOLLOW("Valley / Hollow", "Valley", roughnessLengthM = 0.045, fallbackReliefSlope = 0.025)
+}
+
+/**
+ * Local obstruction proximity/height class parameterized by normalized height-to-distance
+ * aerodynamic fetch weight (H/D).
+ */
+enum class ObstructionProximity(
+    val label: String,
+    val shortLabel: String,
+    val fetchExposureWeight: Double
+) {
+    CLOSE_TALL("Close / Tall", "Close/Tall", fetchExposureWeight = 1.00),
+    FAR_LOW("Far / Low", "Far/Low", fetchExposureWeight = 0.38)
+}
+
+/**
+ * Local micro-obstruction categories (0–100m radius) parameterized strictly by WMO aerodynamic
+ * roughness increment (Δz0 in meters) and near-field optical solidity for wake shelter physics.
+ */
+enum class LocalObstructionType(
+    val label: String,
+    val shortLabel: String,
+    val roughnessIncrementM: Double,
+    val opticalSolidity: Double
+) {
+    NONE_OPEN("None / Open", "Open", roughnessIncrementM = 0.00, opticalSolidity = 0.00),
+    NEIGHBOR_HOUSE("Neighbor's House / Roofline", "House", roughnessIncrementM = 0.25, opticalSolidity = 0.55),
+    SCATTERED_TREES("Scattered Trees", "Trees", roughnessIncrementM = 0.18, opticalSolidity = 0.35),
+    DENSE_TREE_LINE("Dense Tree Line", "Dense Trees", roughnessIncrementM = 0.45, opticalSolidity = 0.72)
+}
+
+/**
+ * Dynamic WMO / Wieringa neutral atmospheric boundary-layer wind exposure & turbulence engine.
+ * Computes 10m open-terrain wind transfer multipliers and gust turbulence damping factors
+ * strictly from:
+ *  1) Station sensor AGL height (sensorAglMeters, defaulting to 10m standard reference when unset),
+ *  2) Measured Open-Meteo GPS topographic relief deltas (1 km & 2 km upwind/downwind slopes), and
+ *  3) User's 8-direction site compass configuration (macro terrain + local micro-obstructions + proximity).
+ *
+ * Contains zero property-specific constants or static directional multiplier lookup tables.
+ */
+object DynamicWindExposurePhysics {
+    const val STANDARD_REF_HEIGHT_M = 10.0
+    const val OPEN_TERRAIN_Z0_M = 0.03
+    const val BLENDING_HEIGHT_M = 60.0
+    const val MIN_SENSOR_AGL_M = 1.5
+    const val MAX_SENSOR_AGL_M = 20.0
+    const val MIN_GUST_TURBULENCE_FACTOR = 0.55
+    const val MAX_GUST_TURBULENCE_FACTOR = 0.88
+
+    private val openLogRatio: Double =
+        ln(STANDARD_REF_HEIGHT_M / OPEN_TERRAIN_Z0_M) / ln(BLENDING_HEIGHT_M / OPEN_TERRAIN_Z0_M)
+    private val openTurbulenceIntensity: Double =
+        1.0 / ln(STANDARD_REF_HEIGHT_M / OPEN_TERRAIN_Z0_M)
+
+    fun effectiveRoughnessLengthM(sector: SectorSiteCalibration): Double {
+        val localDeltaZ0 = sector.localObstruction.roughnessIncrementM * sector.proximity.fetchExposureWeight
+        return (sector.macroTerrain.roughnessLengthM + localDeltaZ0).coerceIn(OPEN_TERRAIN_Z0_M, 0.85)
+    }
+
+    fun effectiveMeasurementHeightM(sensorAglMeters: Double?, roughnessLengthM: Double): Double {
+        val rawAgl = sensorAglMeters?.takeIf { it.isFinite() && it > 0.0 }
+            ?.coerceIn(MIN_SENSOR_AGL_M, MAX_SENSOR_AGL_M)
+            ?: STANDARD_REF_HEIGHT_M
+        return maxOf(rawAgl, 2.6 * roughnessLengthM)
+    }
+
+    /**
+     * Log-law internal boundary-layer transfer factor from station (z_agl, z0_site) to
+     * WMO standard 10m open flat terrain (z_ref = 10m, z0_open = 0.03m) via blending height z_b = 60m.
+     * Equals exactly 1.000 at 10m AGL over flat unobstructed open terrain.
+     */
+    fun computeProfileTransferFactor(sensorAglMeters: Double?, roughnessLengthM: Double): Double {
+        val z0 = roughnessLengthM.coerceIn(OPEN_TERRAIN_Z0_M, 0.85)
+        val zEff = effectiveMeasurementHeightM(sensorAglMeters, z0)
+        return (openLogRatio * (ln(BLENDING_HEIGHT_M / z0) / ln(zEff / z0)))
+            .coerceIn(0.82, 1.85)
+    }
+
+    /**
+     * Near-field aerodynamic lee-wake shelter compensation driven by obstacle optical solidity
+     * and proximity height-to-distance weight.
+     */
+    fun computeWakeShelterFactor(
+        obstruction: LocalObstructionType,
+        proximity: ObstructionProximity
+    ): Double {
+        val shelterAttenuation = (0.18 * obstruction.opticalSolidity * proximity.fetchExposureWeight)
+            .coerceIn(0.0, 0.30)
+        return 1.0 / (1.0 - shelterAttenuation)
+    }
+
+    /**
+     * Upwind ridge slope (rise/run) computed dynamically from saved 1 km and 2 km Open-Meteo
+     * GPS elevation deltas, falling back to terrain-class characteristic slope only when GPS
+     * elevation data has not been fetched for the sector.
+     */
+    fun effectiveUpwindSlope(sector: SectorSiteCalibration): Double {
+        val d1 = sector.gpsElevationDelta1KmM?.takeIf { it.isFinite() }
+        val d2 = sector.gpsElevationDelta2KmM?.takeIf { it.isFinite() }
+        if (d1 != null || d2 != null) {
+            val s1 = ((d1 ?: 0.0) / 1000.0).coerceAtLeast(0.0)
+            val s2 = ((d2 ?: 0.0) / 2000.0).coerceAtLeast(0.0)
+            return maxOf(s1, s2).coerceIn(0.0, 0.30)
+        }
+        return when (sector.macroTerrain) {
+            MacroTerrainType.ROLLING_HILLS,
+            MacroTerrainType.MOUNTAIN_RIDGE -> sector.macroTerrain.fallbackReliefSlope
+            MacroTerrainType.OPEN_PLAIN,
+            MacroTerrainType.VALLEY_HOLLOW -> 0.0
+        }
+    }
+
+    /**
+     * Downwind valley/hollow slope drop (drop/run) computed from saved GPS elevation deltas.
+     */
+    fun effectiveValleyDropSlope(sector: SectorSiteCalibration): Double {
+        val d1 = sector.gpsElevationDelta1KmM?.takeIf { it.isFinite() }
+        val d2 = sector.gpsElevationDelta2KmM?.takeIf { it.isFinite() }
+        if (d1 != null || d2 != null) {
+            val v1 = (-(d1 ?: 0.0) / 1000.0).coerceAtLeast(0.0)
+            val v2 = (-(d2 ?: 0.0) / 2000.0).coerceAtLeast(0.0)
+            return maxOf(v1, v2).coerceIn(0.0, 0.25)
+        }
+        return if (sector.macroTerrain == MacroTerrainType.VALLEY_HOLLOW) {
+            sector.macroTerrain.fallbackReliefSlope
+        } else {
+            0.0
+        }
+    }
+
+    /**
+     * Macro-topographic orographic sheltering multiplier derived directly from measured GPS
+     * elevation relief slopes and the user's tagged macro terrain class.
+     */
+    fun computeTopographicReliefFactor(sector: SectorSiteCalibration): Double {
+        return when (sector.macroTerrain) {
+            MacroTerrainType.OPEN_PLAIN -> 1.00
+            MacroTerrainType.ROLLING_HILLS -> {
+                val slope = effectiveUpwindSlope(sector).coerceAtLeast(sector.macroTerrain.fallbackReliefSlope * 0.5)
+                1.0 + (1.8 * slope).coerceIn(0.02, 0.14)
+            }
+            MacroTerrainType.MOUNTAIN_RIDGE -> {
+                val slope = effectiveUpwindSlope(sector).coerceAtLeast(sector.macroTerrain.fallbackReliefSlope * 0.5)
+                1.0 + (2.0 * slope).coerceIn(0.06, 0.32)
+            }
+            MacroTerrainType.VALLEY_HOLLOW -> {
+                val drop = effectiveValleyDropSlope(sector).coerceAtLeast(sector.macroTerrain.fallbackReliefSlope * 0.5)
+                1.0 + (0.65 * drop).coerceIn(0.01, 0.08)
+            }
+        }
+    }
+
+    /**
+     * Full dynamic 10m open-terrain wind multiplier for a compass sector.
+     */
+    fun computeSectorAutoMultiplier(
+        sector: SectorSiteCalibration,
+        sensorAglMeters: Double? = null
+    ): Double {
+        val z0 = effectiveRoughnessLengthM(sector)
+        val profileFactor = computeProfileTransferFactor(sensorAglMeters, z0)
+        val wakeFactor = computeWakeShelterFactor(sector.localObstruction, sector.proximity)
+        val topoFactor = computeTopographicReliefFactor(sector)
+        return (profileFactor * wakeFactor * topoFactor).coerceIn(
+            SiteCalibrationConfig.MIN_SECTOR_MULTIPLIER,
+            SiteCalibrationConfig.MAX_SECTOR_MULTIPLIER
+        )
+    }
+
+    /**
+     * Dynamic gust turbulence damping factor derived from WMO longitudinal turbulence intensity
+     * I_u = 1 / ln(z_eff / z0) relative to standard open terrain plus measured upwind topographic slope.
+     */
+    fun computeSectorGustTurbulenceFactor(
+        sector: SectorSiteCalibration,
+        sensorAglMeters: Double? = null
+    ): Double {
+        val z0 = effectiveRoughnessLengthM(sector)
+        val zEff = effectiveMeasurementHeightM(sensorAglMeters, z0)
+        val siteTurbulenceIntensity = 1.0 / ln(zEff / z0)
+        val excessTurbulence = (siteTurbulenceIntensity - openTurbulenceIntensity).coerceAtLeast(0.0)
+        val upwindSlope = if (sector.macroTerrain == MacroTerrainType.OPEN_PLAIN) {
+            0.0
+        } else {
+            effectiveUpwindSlope(sector)
+        }
+        return (0.58 + (0.85 * excessTurbulence) + (0.65 * upwindSlope))
+            .coerceIn(MIN_GUST_TURBULENCE_FACTOR, MAX_GUST_TURBULENCE_FACTOR)
+    }
+}
+
+fun computeAglHeightMultiplier(sensorAglMeters: Double?): Double {
+    if (sensorAglMeters == null || !sensorAglMeters.isFinite() || sensorAglMeters <= 0.0) return 1.00
+    return DynamicWindExposurePhysics.computeProfileTransferFactor(
+        sensorAglMeters = sensorAglMeters,
+        roughnessLengthM = DynamicWindExposurePhysics.OPEN_TERRAIN_Z0_M
+    ).coerceIn(0.90, 1.40)
+}
+
+data class SectorSiteCalibration(
+    val macroTerrain: MacroTerrainType = MacroTerrainType.OPEN_PLAIN,
+    val localObstruction: LocalObstructionType = LocalObstructionType.NONE_OPEN,
+    val proximity: ObstructionProximity = ObstructionProximity.CLOSE_TALL,
+    val manualMultiplierOverride: Double? = null,
+    val gpsElevationDelta1KmM: Double? = null,
+    val gpsElevationDelta2KmM: Double? = null
+) {
+    fun autoMultiplier(sensorAglMeters: Double? = null): Double =
+        DynamicWindExposurePhysics.computeSectorAutoMultiplier(
+            sector = this,
+            sensorAglMeters = sensorAglMeters
+        )
+
+    fun effectiveMultiplier(sensorAglMeters: Double? = null): Double {
+        return (manualMultiplierOverride ?: autoMultiplier(sensorAglMeters)).coerceIn(
+            SiteCalibrationConfig.MIN_SECTOR_MULTIPLIER,
+            SiteCalibrationConfig.MAX_SECTOR_MULTIPLIER
+        )
+    }
+
+    fun gustTurbulenceFactor(sensorAglMeters: Double? = null): Double =
+        DynamicWindExposurePhysics.computeSectorGustTurbulenceFactor(
+            sector = this,
+            sensorAglMeters = sensorAglMeters
+        )
+
+    val hasNonNeutralConfig: Boolean
+        get() = macroTerrain != MacroTerrainType.OPEN_PLAIN ||
+            localObstruction != LocalObstructionType.NONE_OPEN ||
+            manualMultiplierOverride != null
+
+    val compactDescriptor: String
+        get() = when {
+            manualMultiplierOverride != null -> "Manual"
+            localObstruction != LocalObstructionType.NONE_OPEN && macroTerrain != MacroTerrainType.OPEN_PLAIN ->
+                "${macroTerrain.shortLabel} · ${localObstruction.shortLabel}"
+            localObstruction != LocalObstructionType.NONE_OPEN -> localObstruction.shortLabel
+            else -> macroTerrain.shortLabel
+        }
+}
+
+data class ValleyColdPoolConfig(
+    val enabled: Boolean = false,
+    val elevationOffsetFt: Int = DEFAULT_ELEVATION_OFFSET_FT,
+    val calmWindThresholdMph: Double = DEFAULT_CALM_WIND_THRESHOLD_MPH,
+    val dewPointSpreadThresholdF: Double = DEFAULT_DEW_POINT_SPREAD_F
+) {
+    companion object {
+        const val DEFAULT_ELEVATION_OFFSET_FT = 300
+        const val MIN_ELEVATION_OFFSET_FT = 50
+        const val MAX_ELEVATION_OFFSET_FT = 1500
+        const val DEFAULT_CALM_WIND_THRESHOLD_MPH = 4.5
+        const val MIN_CALM_WIND_THRESHOLD_MPH = 1.0
+        const val MAX_CALM_WIND_THRESHOLD_MPH = 10.0
+        const val DEFAULT_DEW_POINT_SPREAD_F = 3.0
+        const val MIN_DEW_POINT_SPREAD_F = 1.0
+        const val MAX_DEW_POINT_SPREAD_F = 8.0
+    }
+}
+
+data class SiteCalibrationConfig(
+    val sectorCalibrations: Map<CompassSector8, SectorSiteCalibration> = emptyMap(),
+    val trueNorthOffsetDeg: Int = DEFAULT_TRUE_NORTH_OFFSET_DEG,
+    val sensorAglMeters: Double? = null,
+    val stationElevationMeters: Double? = null,
+    val detectedMaxRidgeReliefMeters: Double? = null,
+    val gpsAutoCalibrated: Boolean = false,
+    val gpsAutoCalibratedStationId: Long? = null,
+    val gpsAutoCalibratedAtMs: Long? = null,
+    val hasManualEdits: Boolean = false,
+    val rainGaugeMultiplier: Double = DEFAULT_RAIN_GAUGE_MULTIPLIER,
+    val valleyColdPool: ValleyColdPoolConfig = ValleyColdPoolConfig()
+) {
+    val clampedTrueNorthOffsetDeg: Int
+        get() = trueNorthOffsetDeg.coerceIn(MIN_TRUE_NORTH_OFFSET_DEG, MAX_TRUE_NORTH_OFFSET_DEG)
+
+    fun applyTrueNorthOffset(rawDirectionDeg: Int): Int =
+        (((rawDirectionDeg + clampedTrueNorthOffsetDeg) % 360) + 360) % 360
+
+    val aglHeightMultiplier: Double
+        get() = computeAglHeightMultiplier(sensorAglMeters)
+
+    fun sectorCalibration(sector: CompassSector8): SectorSiteCalibration =
+        sectorCalibrations[sector] ?: SectorSiteCalibration()
+
+    val hasDirectionalSiteModel: Boolean
+        get() = gpsAutoCalibrated ||
+            (sensorAglMeters != null && sensorAglMeters.isFinite() && sensorAglMeters > 0.0) ||
+            sectorCalibrations.values.any { it.hasNonNeutralConfig }
+
+    fun multiplierForSector(sector: CompassSector8): Double =
+        sectorCalibration(sector).effectiveMultiplier(sensorAglMeters)
+
+    fun gustTurbulenceFactorForSector(sector: CompassSector8): Double =
+        sectorCalibration(sector).gustTurbulenceFactor(sensorAglMeters)
+
+    fun multiplierForDirection(
+        directionDeg: Int,
+        directionAlreadyCorrected: Boolean = false
+    ): Double {
+        val trueDir = if (directionAlreadyCorrected) {
+            ((directionDeg % 360) + 360) % 360
+        } else {
+            applyTrueNorthOffset(directionDeg)
+        }
+        return multiplierForSector(CompassSector8.fromDegrees(trueDir))
+    }
+
+    fun gustTurbulenceFactorForDirection(
+        directionDeg: Int,
+        directionAlreadyCorrected: Boolean = false
+    ): Double {
+        val trueDir = if (directionAlreadyCorrected) {
+            ((directionDeg % 360) + 360) % 360
+        } else {
+            applyTrueNorthOffset(directionDeg)
+        }
+        return gustTurbulenceFactorForSector(CompassSector8.fromDegrees(trueDir))
+    }
+
+    val mountainRidgeSectors: List<CompassSector8>
+        get() = CompassSector8.entries.filter {
+            sectorCalibration(it).macroTerrain == MacroTerrainType.MOUNTAIN_RIDGE
+        }
+
+    val valleyHollowSectors: List<CompassSector8>
+        get() = CompassSector8.entries.filter {
+            sectorCalibration(it).macroTerrain == MacroTerrainType.VALLEY_HOLLOW
+        }
+
+    fun isColdPoolDrainageDirection(trueDirectionDeg: Int): Boolean {
+        val ridges = mountainRidgeSectors
+        val valleys = valleyHollowSectors
+        val norm = ((trueDirectionDeg % 360) + 360) % 360
+        return when {
+            ridges.isNotEmpty() -> ridges.any { sector ->
+                val diff = abs((((norm - sector.centerDeg) % 360) + 540) % 360 - 180)
+                diff <= 35
+            }
+            valleys.isNotEmpty() -> valleys.any { sector ->
+                val diffDirect = abs((((norm - sector.centerDeg) % 360) + 540) % 360 - 180)
+                val diffOpposite = abs((((norm - ((sector.centerDeg + 180) % 360)) % 360) + 540) % 360 - 180)
+                diffDirect <= 35 || diffOpposite <= 35
+            }
+            else -> true
+        }
+    }
+
+    val isNeutralDefaults: Boolean
+        get() = !hasDirectionalSiteModel &&
+            clampedTrueNorthOffsetDeg == DEFAULT_TRUE_NORTH_OFFSET_DEG &&
+            abs(rainGaugeMultiplier - DEFAULT_RAIN_GAUGE_MULTIPLIER) < 0.005 &&
+            !valleyColdPool.enabled
+
+    companion object {
+        const val MIN_SECTOR_MULTIPLIER = 0.80
+        const val MAX_SECTOR_MULTIPLIER = 2.00
+        const val DEFAULT_RAIN_GAUGE_MULTIPLIER = 1.00
+        const val MIN_RAIN_GAUGE_MULTIPLIER = 0.80
+        const val MAX_RAIN_GAUGE_MULTIPLIER = 1.30
+        const val DEFAULT_TRUE_NORTH_OFFSET_DEG = 0
+        const val MIN_TRUE_NORTH_OFFSET_DEG = -180
+        const val MAX_TRUE_NORTH_OFFSET_DEG = 180
+    }
+}
+
+enum class ExposureSector(
+    val shortDescription: String,
+    val compactDescription: String,
+    val stormBadgeDescription: String
+) {
+    OPEN_FIELD("Open Field", "Open Field", "Open Field"),
+    SUBURBAN("Suburban", "Suburban", "Suburban"),
+    WOODED_LOT("Wooded Lot", "Wooded", "Wooded"),
+    CUSTOM_SECTOR("Custom Sector", "Custom", "Custom")
+}
+
+data class OpenTerrainWindEstimate(
+    val sector: ExposureSector,
+    val cardinal: String,
+    val baseMultiplier: Double,
+    val userTrim: Double,
+    val effectiveMultiplier: Double,
+    val estSustainedMph: Double,
+    val estPeakGustMph: Double,
+    val sustainedDeltaMph: Double,
+    val gustDeltaMph: Double,
+    val correctedDirectionDeg: Int = 0,
+    val directionalDescriptor: String? = null
+) {
+    val sectorLabel: String
+        get() = "$cardinal ${directionalDescriptor ?: sector.shortDescription}"
+
+    val compactSectorLabel: String
+        get() = "$cardinal ${directionalDescriptor ?: sector.compactDescription}"
+
+    val stormBadgeLabel: String
+        get() = "$cardinal ${directionalDescriptor ?: sector.stormBadgeDescription}"
+}
+
+data class HistoryOpenTerrainSummary(
+    val estAvgWindMph: Double,
+    val estPeakGustMph: Double,
+    val avgDeltaVsRawMph: Double,
+    val peakGustDeltaVsRawMph: Double
+)
+
+fun resolveExposureSector(
+    directionDeg: Int,
+    siteCalibration: SiteCalibrationConfig = SiteCalibrationConfig(),
+    directionAlreadyCorrected: Boolean = false
+): ExposureSector {
+    val trueDir = if (directionAlreadyCorrected) {
+        ((directionDeg % 360) + 360) % 360
+    } else {
+        siteCalibration.applyTrueNorthOffset(directionDeg)
+    }
+    val secCal = siteCalibration.sectorCalibration(CompassSector8.fromDegrees(trueDir))
+    return when {
+        secCal.manualMultiplierOverride != null -> ExposureSector.CUSTOM_SECTOR
+        secCal.localObstruction == LocalObstructionType.DENSE_TREE_LINE -> ExposureSector.WOODED_LOT
+        secCal.localObstruction != LocalObstructionType.NONE_OPEN -> ExposureSector.SUBURBAN
+        secCal.macroTerrain == MacroTerrainType.MOUNTAIN_RIDGE -> ExposureSector.WOODED_LOT
+        secCal.macroTerrain != MacroTerrainType.OPEN_PLAIN -> ExposureSector.SUBURBAN
+        else -> ExposureSector.OPEN_FIELD
+    }
+}
+
+fun estimateOpenTerrainGustMph(
+    rawGustMph: Double,
+    directionDeg: Int,
+    userCalibrationTrim: Double = 1.00,
+    siteCalibration: SiteCalibrationConfig = SiteCalibrationConfig(),
+    directionAlreadyCorrected: Boolean = false
+): Double {
+    val safeGust = rawGustMph.coerceAtLeast(0.0)
+    val baseM = siteCalibration.multiplierForDirection(directionDeg, directionAlreadyCorrected)
+    val trim = userCalibrationTrim.coerceIn(0.80, 1.30)
+    val effectiveM = baseM * trim
+    val turbFactor = siteCalibration.gustTurbulenceFactorForDirection(directionDeg, directionAlreadyCorrected)
+    val gustFactor = (1.0 + ((effectiveM - 1.0) * turbFactor)).coerceAtLeast(0.5)
+    return safeGust * gustFactor
+}
+
+fun compass10mSustainedMultiplier(
+    directionDeg: Int,
+    userCalibrationTrim: Double = 1.00,
+    siteCalibration: SiteCalibrationConfig = SiteCalibrationConfig(),
+    directionAlreadyCorrected: Boolean = false
+): Double {
+    val baseM = siteCalibration.multiplierForDirection(directionDeg, directionAlreadyCorrected)
+    val trim = userCalibrationTrim.coerceIn(0.80, 1.30)
+    return (baseM * trim).coerceAtLeast(0.5)
+}
+
+fun compass10mGustMultiplier(
+    directionDeg: Int,
+    userCalibrationTrim: Double = 1.00,
+    siteCalibration: SiteCalibrationConfig = SiteCalibrationConfig(),
+    directionAlreadyCorrected: Boolean = false
+): Double {
+    val baseM = siteCalibration.multiplierForDirection(directionDeg, directionAlreadyCorrected)
+    val trim = userCalibrationTrim.coerceIn(0.80, 1.30)
+    val turbFactor = siteCalibration.gustTurbulenceFactorForDirection(directionDeg, directionAlreadyCorrected)
+    return (1.0 + (baseM - 1.0) * turbFactor * trim).coerceAtLeast(0.5)
+}
+
+fun estimateOpenTerrainWind(
+    rawWindMph: Double,
+    rawGustMph: Double,
+    directionDeg: Int,
+    userCalibrationTrim: Double = 1.00,
+    siteCalibration: SiteCalibrationConfig = SiteCalibrationConfig(),
+    directionAlreadyCorrected: Boolean = false
+): OpenTerrainWindEstimate {
+    val safeRawWind = rawWindMph.coerceAtLeast(0.0)
+    val safeRawGust = rawGustMph.coerceAtLeast(0.0)
+    val trueDir = if (directionAlreadyCorrected) {
+        ((directionDeg % 360) + 360) % 360
+    } else {
+        siteCalibration.applyTrueNorthOffset(directionDeg)
+    }
+    val sector = resolveExposureSector(trueDir, siteCalibration, directionAlreadyCorrected = true)
+    val baseM = siteCalibration.multiplierForDirection(trueDir, directionAlreadyCorrected = true)
+    val trim = userCalibrationTrim.coerceIn(0.80, 1.30)
+    val effectiveM = baseM * trim
+    val estSustained = safeRawWind * effectiveM
+    val dampedGust = estimateOpenTerrainGustMph(
+        rawGustMph = safeRawGust,
+        directionDeg = trueDir,
+        userCalibrationTrim = trim,
+        siteCalibration = siteCalibration,
+        directionAlreadyCorrected = true
+    )
+    val estGust = maxOf(dampedGust, estSustained)
+    val descriptor = if (siteCalibration.hasDirectionalSiteModel) {
+        siteCalibration.sectorCalibration(CompassSector8.fromDegrees(trueDir)).compactDescriptor
+    } else {
+        null
+    }
+
+    return OpenTerrainWindEstimate(
+        sector = sector,
+        cardinal = degreesToCardinal(trueDir),
+        baseMultiplier = baseM,
+        userTrim = trim,
+        effectiveMultiplier = effectiveM,
+        estSustainedMph = estSustained,
+        estPeakGustMph = estGust,
+        sustainedDeltaMph = estSustained - safeRawWind,
+        gustDeltaMph = estGust - safeRawGust,
+        correctedDirectionDeg = trueDir,
+        directionalDescriptor = descriptor
+    )
+}
+
+fun computeHistoryOpenTerrainSummary(
+    points: List<HistoryPoint>,
+    userCalibrationTrim: Double = 1.00,
+    siteCalibration: SiteCalibrationConfig = SiteCalibrationConfig(),
+    directionsAlreadyCorrected: Boolean = true
+): HistoryOpenTerrainSummary {
+    if (points.isEmpty()) {
+        return HistoryOpenTerrainSummary(0.0, 0.0, 0.0, 0.0)
+    }
+    var sumRawAvg = 0.0
+    var sumEstAvg = 0.0
+    var maxRawGust = 0.0
+    var maxEstGust = 0.0
+
+    points.forEach { pt ->
+        val est = estimateOpenTerrainWind(
+            rawWindMph = pt.avgMph,
+            rawGustMph = pt.gustMph,
+            directionDeg = pt.directionDeg,
+            userCalibrationTrim = userCalibrationTrim,
+            siteCalibration = siteCalibration,
+            directionAlreadyCorrected = directionsAlreadyCorrected
+        )
+        sumRawAvg += pt.avgMph
+        sumEstAvg += est.estSustainedMph
+        if (pt.gustMph > maxRawGust) maxRawGust = pt.gustMph
+        if (est.estPeakGustMph > maxEstGust) maxEstGust = est.estPeakGustMph
+    }
+
+    val rawAvg = sumRawAvg / points.size
+    val estAvg = sumEstAvg / points.size
+    return HistoryOpenTerrainSummary(
+        estAvgWindMph = estAvg,
+        estPeakGustMph = maxEstGust,
+        avgDeltaVsRawMph = estAvg - rawAvg,
+        peakGustDeltaVsRawMph = maxEstGust - maxRawGust
+    )
+}
+
+fun adjustHistoryPointsForOpenTerrain(
+    points: List<HistoryPoint>,
+    userCalibrationTrim: Double = 1.00,
+    siteCalibration: SiteCalibrationConfig = SiteCalibrationConfig(),
+    directionsAlreadyCorrected: Boolean = true
+): List<HistoryPoint> = points.map { pt ->
+    val est = estimateOpenTerrainWind(
+        rawWindMph = pt.avgMph,
+        rawGustMph = pt.gustMph,
+        directionDeg = pt.directionDeg,
+        userCalibrationTrim = userCalibrationTrim,
+        siteCalibration = siteCalibration,
+        directionAlreadyCorrected = directionsAlreadyCorrected
+    )
+    HistoryPoint(
+        timestampMs = pt.timestampMs,
+        avgMph = est.estSustainedMph,
+        lullMph = (pt.lullMph * est.effectiveMultiplier).coerceAtMost(est.estSustainedMph),
+        gustMph = est.estPeakGustMph,
+        directionDeg = est.correctedDirectionDeg,
+        rawRainIn = pt.rawRainIn,
+        calibratedRainBaseIn = pt.calibratedRainBaseIn,
+        pressureInHg = pt.pressureInHg,
+        dewPointF = pt.dewPointF
+    )
+}
+
+const val RAIN_HEAVY_THRESHOLD_IN_HR = 0.15
+const val RAIN_LIGHT_MOD_BASE_MULTIPLIER = 1.00
+const val RAIN_HEAVY_BASE_MULTIPLIER = 1.00
+const val RAIN_MIXED_FALLBACK_MULTIPLIER = 1.00
+
+fun rainCalibrationBaseMultiplier(rawRateInHr: Double): Double =
+    if (rawRateInHr >= RAIN_HEAVY_THRESHOLD_IN_HR) {
+        RAIN_HEAVY_BASE_MULTIPLIER
+    } else {
+        RAIN_LIGHT_MOD_BASE_MULTIPLIER
+    }
+
+fun calibrateRainIncrementBase(
+    rainIncrementIn: Double,
+    rawRateInHr: Double
+): Double {
+    if (rainIncrementIn <= 0.0) return 0.0
+    return rainIncrementIn * rainCalibrationBaseMultiplier(rawRateInHr)
+}
+
+fun calibrateRainRate(
+    rawRateInHr: Double,
+    userRainTrim: Double = 1.00
+): Double {
+    if (rawRateInHr <= 0.0) return 0.0
+    val trim = userRainTrim.coerceIn(
+        SiteCalibrationConfig.MIN_RAIN_GAUGE_MULTIPLIER,
+        SiteCalibrationConfig.MAX_RAIN_GAUGE_MULTIPLIER
+    )
+    return rawRateInHr * rainCalibrationBaseMultiplier(rawRateInHr) * trim
+}
+
+
+================================================================================
+SECTION 3: WEATHERFLOW API SERVICE
+File: app/src/main/java/com/example/data/WeatherFlowApi.kt
+================================================================================
+
+package com.example.data
+
+import com.squareup.moshi.Json
+import com.squareup.moshi.JsonClass
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+import retrofit2.Retrofit
+import retrofit2.converter.moshi.MoshiConverterFactory
+import retrofit2.http.GET
+import retrofit2.http.Path
+import retrofit2.http.Query
+import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
+
+@JsonClass(generateAdapter = true)
+data class StationObservationResponseDto(
+    @Json(name = "station_id") val stationId: Long? = null,
+    @Json(name = "station_name") val stationName: String? = null,
+    @Json(name = "obs") val obs: List<StationObsDto>? = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class StationObsDto(
+    @Json(name = "timestamp") val timestamp: Long? = null,
+    @Json(name = "air_temperature") val airTemperatureC: Double? = null,
+    @Json(name = "feels_like") val feelsLikeC: Double? = null,
+    @Json(name = "dew_point") val dewPointC: Double? = null,
+    @Json(name = "wet_bulb_temperature") val wetBulbTemperatureC: Double? = null,
+    @Json(name = "delta_t") val deltaTC: Double? = null,
+    @Json(name = "barometric_pressure") val barometricPressureMb: Double? = null,
+    @Json(name = "sea_level_pressure") val seaLevelPressureMb: Double? = null,
+    @Json(name = "pressure_trend") val pressureTrend: String? = null,
+    @Json(name = "relative_humidity") val relativeHumidity: Double? = null,
+    @Json(name = "wind_avg") val windAvgMps: Double? = null,
+    @Json(name = "wind_gust") val windGustMps: Double? = null,
+    @Json(name = "wind_lull") val windLullMps: Double? = null,
+    @Json(name = "wind_direction") val windDirectionDeg: Double? = null,
+    @Json(name = "uv") val uv: Double? = null,
+    @Json(name = "solar_radiation") val solarRadiation: Double? = null,
+    @Json(name = "brightness") val illuminanceLux: Double? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class DeviceObservationsResponseDto(
+    @Json(name = "device_id") val deviceId: Long? = null,
+    @Json(name = "type") val type: String? = null,
+    @Json(name = "obs") val obs: List<List<Double?>>? = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class StationsResponseDto(
+    @Json(name = "stations") val stations: List<StationMetadataDto>? = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class StationMetaDto(
+    @Json(name = "elevation") val elevation: Double? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class DeviceMetaDto(
+    @Json(name = "agl") val agl: Double? = null,
+    @Json(name = "name") val name: String? = null,
+    @Json(name = "environment") val environment: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class StationMetadataDto(
+    @Json(name = "station_id") val stationId: Long? = null,
+    @Json(name = "name") val name: String? = null,
+    @Json(name = "public_name") val publicName: String? = null,
+    @Json(name = "latitude") val latitude: Double? = null,
+    @Json(name = "longitude") val longitude: Double? = null,
+    @Json(name = "elevation") val elevation: Double? = null,
+    @Json(name = "station_meta") val stationMeta: StationMetaDto? = null,
+    @Json(name = "timezone") val timezone: String? = null,
+    @Json(name = "devices") val devices: List<StationDeviceDto>? = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class StationDeviceDto(
+    @Json(name = "device_id") val deviceId: Long? = null,
+    @Json(name = "serial_number") val serialNumber: String? = null,
+    @Json(name = "device_type") val deviceType: String? = null,
+    @Json(name = "device_meta") val deviceMeta: DeviceMetaDto? = null
+)
+
+interface WeatherFlowRestService {
+    @GET("stations")
+    suspend fun getStations(
+        @Query("token") token: String
+    ): StationsResponseDto
+
+    @GET("observations/station/{station_id}")
+    suspend fun getStationObservation(
+        @Path("station_id") stationId: Long,
+        @Query("token") token: String
+    ): StationObservationResponseDto
+
+    @GET("observations/device/{device_id}")
+    suspend fun getDeviceObservations(
+        @Path("device_id") deviceId: Long,
+        @Query("time_start") timeStartSec: Long,
+        @Query("time_end") timeEndSec: Long,
+        @Query("token") token: String
+    ): DeviceObservationsResponseDto
+}
+
+sealed interface WeatherFlowSocketEvent {
+    data object Connected : WeatherFlowSocketEvent
+    data class RapidWind(
+        val timestampMs: Long,
+        val speedMph: Double,
+        val directionDeg: Int
+    ) : WeatherFlowSocketEvent
+
+    data class TempestObservation(
+        val timestampMs: Long,
+        val windLullMph: Double,
+        val windAvgMph: Double,
+        val windGustMph: Double,
+        val windDirectionDeg: Int,
+        val stationPressureMb: Double,
+        val pressureInHg: Double,
+        val isSeaLevelPressureCalibrated: Boolean = true,
+        val airTempF: Double,
+        val humidityPct: Int,
+        val illuminanceLux: Int,
+        val uvIndex: Double,
+        val solarRadiationWm2: Int,
+        val rainIntervalIn: Double,
+        val lightningCount: Int = 0,
+        val lightningAvgDistanceMi: Double? = null,
+        val batteryVolts: Double
+    ) : WeatherFlowSocketEvent
+
+    data class LightningStrike(
+        val timestampMs: Long,
+        val distanceMi: Double,
+        val energy: Double
+    ) : WeatherFlowSocketEvent
+
+    data class PrecipStart(
+        val timestampMs: Long
+    ) : WeatherFlowSocketEvent
+
+    data class Disconnected(val reason: String) : WeatherFlowSocketEvent
+}
+
+class WeatherFlowClient {
+
+    companion object {
+        private const val MAX_VALID_WIND_MPH = 120.0
+        private const val MAX_VALID_STRIKE_DIST_KM = 100.0
+        private const val EVT_STRIKE_MAX_AGE_MS = 5L * 60_000L
+
+        /**
+         * Single process-wide OkHttp/Retrofit/Moshi client shared by the UI, Foreground Service,
+         * and REST widget refresher to eliminate duplicate sockets and thread pools.
+         */
+        val shared: WeatherFlowClient by lazy { WeatherFlowClient() }
+    }
+
+    /**
+     * Single-pass m/s -> mph conversion with strict range sanity guard (0.0 <= mph <= 120.0).
+     * Returns null for null, NaN, infinite, negative, or implausible wind values.
+     */
+    private fun parseValidWindMpsToMph(mps: Double?): Double? {
+        if (mps == null || !mps.isFinite() || mps < 0.0) return null
+        val mph = UnitConversions.mpsToMph(mps)
+        return mph.takeIf { it.isFinite() && it in 0.0..MAX_VALID_WIND_MPH }
+    }
+
+    private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(25, TimeUnit.SECONDS)
+        .build()
+
+    internal val sharedOkHttpClient: OkHttpClient
+        get() = okHttpClient
+
+    private val moshi: Moshi = Moshi.Builder()
+        .addLast(KotlinJsonAdapterFactory())
+        .build()
+
+    private val restService: WeatherFlowRestService = Retrofit.Builder()
+        .baseUrl("https://swd.weatherflow.com/swd/rest/")
+        .client(okHttpClient)
+        .addConverterFactory(MoshiConverterFactory.create(moshi))
+        .build()
+        .create(WeatherFlowRestService::class.java)
+
+    // Calibrated offset (sea_level_pressure - barometric_pressure in mb) for the active station
+    // so device obs_st (REST & WebSocket) always reports Sea-Level Pressure matching the dashboard & widget.
+    @Volatile
+    private var seaLevelPressureOffsetMb: Double = 0.0
+
+    @Volatile
+    private var seaLevelPressureOffsetCalibrated: Boolean = false
+
+    @Volatile
+    private var calibratedStationId: Long? = null
+
+    val isSeaLevelPressureCalibrated: Boolean
+        get() = seaLevelPressureOffsetCalibrated
+
+    val currentSeaLevelPressureOffsetMb: Double?
+        get() = if (seaLevelPressureOffsetCalibrated) seaLevelPressureOffsetMb else null
+
+    fun resetSeaLevelPressureCalibration() {
+        seaLevelPressureOffsetMb = 0.0
+        seaLevelPressureOffsetCalibrated = false
+        calibratedStationId = null
+    }
+
+    suspend fun discoverStation(
+        token: String,
+        preferredStationId: Long? = null
+    ): StationConnectionConfig? = withContext(Dispatchers.IO) {
+        val trimmed = token.trim()
+        if (trimmed.isEmpty()) return@withContext null
+        val response = restService.getStations(trimmed)
+        val stations = response.stations.orEmpty()
+        val chosen = preferredStationId?.takeIf { it > 0L }?.let { targetId ->
+            stations.firstOrNull { it.stationId == targetId }
+        } ?: stations.firstOrNull { st ->
+            st.stationId != null && st.devices.orEmpty().any { it.deviceType.equals("ST", ignoreCase = true) && it.deviceId != null }
+        } ?: stations.firstOrNull { st ->
+            st.stationId != null && st.devices.orEmpty().any { it.deviceId != null }
+        } ?: return@withContext null
+
+        val tempestDevice = chosen.devices.orEmpty().firstOrNull {
+            it.deviceType.equals("ST", ignoreCase = true) && it.deviceId != null
+        } ?: chosen.devices.orEmpty().firstOrNull { it.deviceId != null }
+
+        val stationElevationM = (chosen.stationMeta?.elevation ?: chosen.elevation)
+            ?.takeIf { it.isFinite() && it in -500.0..9000.0 }
+        val sensorAglM = tempestDevice?.deviceMeta?.agl
+            ?.takeIf { it.isFinite() && it in 0.2..100.0 }
+
+        StationConnectionConfig(
+            stationName = chosen.name?.takeIf { it.isNotBlank() }
+                ?: chosen.publicName?.takeIf { it.isNotBlank() }
+                ?: "",
+            stationId = chosen.stationId,
+            deviceId = tempestDevice?.deviceId,
+            sensorSerial = tempestDevice?.serialNumber.orEmpty(),
+            latitudeDeg = chosen.latitude,
+            longitudeDeg = chosen.longitude,
+            elevationMeters = stationElevationM,
+            sensorAglMeters = sensorAglM,
+            timezoneId = chosen.timezone.orEmpty()
+        )
+    }
+
+    private suspend fun ensureSeaLevelPressureCalibrated(
+        token: String,
+        stationId: Long?
+    ) {
+        if (stationId == null || stationId <= 0L || token.isBlank()) return
+        if (seaLevelPressureOffsetCalibrated && calibratedStationId == stationId) return
+        runCatching {
+            fetchLatestStationTelemetry(token = token, stationId = stationId)
+        }
+    }
+
+    suspend fun fetchLatestStationTelemetry(
+        token: String,
+        stationId: Long,
+        fallbackStationName: String = StationConfig.DEFAULT_STATION_NAME,
+        siteCalibration: SiteCalibrationConfig = SiteCalibrationConfig(),
+        openTerrainTrim: Double = 1.00
+    ): WindTelemetry? = withContext(Dispatchers.IO) {
+        val response = restService.getStationObservation(stationId, token)
+        val latest = response.obs.orEmpty().firstOrNull() ?: return@withContext null
+        val slpMb = latest.seaLevelPressureMb
+        val stationMb = latest.barometricPressureMb
+        if (slpMb != null && stationMb != null && slpMb in 850.0..1100.0 && stationMb in 700.0..1100.0) {
+            seaLevelPressureOffsetMb = slpMb - stationMb
+            seaLevelPressureOffsetCalibrated = true
+            calibratedStationId = stationId
+        }
+        val airTempF = latest.airTemperatureC?.let(UnitConversions::celsiusToFahrenheit) ?: 65.0
+        val humidityPct = (latest.relativeHumidity ?: 50.0).roundToInt().coerceIn(0, 100)
+        val liveStationPressureMb = stationMb?.takeIf { it in 700.0..1100.0 }
+            ?: slpMb?.takeIf { it in 850.0..1100.0 }
+            ?: 1013.25
+        val dewPointF = latest.dewPointC?.let(UnitConversions::celsiusToFahrenheit)
+            ?: calculateDewPointF(airTempF, humidityPct)
+        val wetBulbTempF = calculateWetBulbTempF(airTempF, humidityPct, liveStationPressureMb)
+        val deltaTF = calculateDeltaTF(airTempF, wetBulbTempF)
+        val pressureMb = slpMb ?: stationMb ?: 1013.25
+        val windAvgMph = parseValidWindMpsToMph(latest.windAvgMps) ?: 0.0
+        val windGustMph = parseValidWindMpsToMph(latest.windGustMps) ?: windAvgMph
+        val windLullMph = parseValidWindMpsToMph(latest.windLullMps) ?: 0.0
+        val rawWindDirDeg = (latest.windDirectionDeg?.takeIf { it.isFinite() }?.toInt() ?: 0).coerceIn(0, 360)
+        val windDirDeg = siteCalibration.applyTrueNorthOffset(rawWindDirDeg)
+        val solarWm2 = (latest.solarRadiation ?: 0.0).roundToInt().coerceAtLeast(0)
+        val estOpenWindMph = estimateOpenTerrainWind(
+            rawWindMph = windAvgMph,
+            rawGustMph = windGustMph,
+            directionDeg = windDirDeg,
+            userCalibrationTrim = openTerrainTrim,
+            siteCalibration = siteCalibration,
+            directionAlreadyCorrected = true
+        ).estSustainedMph
+        val feelsLikeF = calculateThermalComfortIndex(
+            airTempF = airTempF,
+            windSpeedMph = windAvgMph,
+            relativeHumidityPct = humidityPct,
+            openTerrainWindMph = estOpenWindMph,
+            solarRadiationWm2 = solarWm2
+        ).indexTempF
+
+        val obsEpochMs = latest.timestamp?.takeIf { it > 0L }?.times(1000L) ?: 0L
+        WindTelemetry(
+            stationName = response.stationName?.takeIf { it.isNotBlank() }
+                ?: fallbackStationName.ifBlank { StationConfig.DEFAULT_STATION_NAME },
+            windSpeedMph = windAvgMph,
+            windGustMph = windGustMph,
+            windLullMph = windLullMph,
+            windAvg1mMph = windAvgMph,
+            windDirectionDeg = windDirDeg,
+            airTempF = airTempF,
+            feelsLikeF = feelsLikeF,
+            dewPointF = dewPointF,
+            relativeHumidityPct = humidityPct,
+            stationPressureMb = liveStationPressureMb,
+            wetBulbTempF = wetBulbTempF,
+            deltaTF = deltaTF,
+            pressureInHg = UnitConversions.mbToInHg(pressureMb),
+            pressureTrend = latest.pressureTrend ?: "steady",
+            uvIndex = latest.uv ?: 0.0,
+            solarRadiationWm2 = (latest.solarRadiation ?: 0.0).roundToInt().coerceAtLeast(0),
+            illuminanceLux = (latest.illuminanceLux ?: 0.0).roundToInt().coerceAtLeast(0),
+            // Bypass station-level NearCast rain: Rain Today is summed strictly from raw obs_st[12] haptic registers
+            rainTodayIn = 0.0,
+            batteryVolts = 2.75,
+            lastUpdatedMs = obsEpochMs,
+            isVerifiedLive = obsEpochMs > 0L
+        )
+    }
+
+    data class DeviceHistoryResult(
+        val chartPoints: List<HistoryPoint>,
+        val rawPoints: List<HistoryPoint>
+    )
+
+    suspend fun fetchDeviceHistory(
+        token: String,
+        range: HistoryRange,
+        deviceId: Long,
+        stationId: Long? = null
+    ): DeviceHistoryResult {
+        val nowSec = System.currentTimeMillis() / 1000L
+        val startSec = nowSec - range.durationSeconds
+        return fetchDeviceHistoryWindow(
+            token = token,
+            startEpochSec = startSec,
+            endEpochSec = nowSec,
+            deviceId = deviceId,
+            stationId = stationId
+        )
+    }
+
+    suspend fun fetchDeviceHistoryWindow(
+        token: String,
+        startEpochSec: Long,
+        endEpochSec: Long,
+        deviceId: Long,
+        stationId: Long? = null
+    ): DeviceHistoryResult = withContext(Dispatchers.IO) {
+        ensureSeaLevelPressureCalibrated(token, stationId)
+        val safeEnd = endEpochSec.coerceAtLeast(startEpochSec + 3600L)
+        val response = restService.getDeviceObservations(
+            deviceId = deviceId,
+            timeStartSec = startEpochSec,
+            timeEndSec = safeEnd,
+            token = token
+        )
+        val validRows = response.obs.orEmpty()
+            .filter { it.size >= 5 && it[0] != null }
+            .sortedBy { it[0]!!.toLong() }
+
+        val defaultStepMin = if (validRows.size >= 2) {
+            val firstDiffMin = ((validRows[1][0]!!.toLong() - validRows[0][0]!!.toLong()) / 60.0)
+            firstDiffMin.coerceIn(1.0, 180.0)
+        } else {
+            1.0
+        }
+
+        val slpCalibrated = seaLevelPressureOffsetCalibrated
+        val slpOffset = seaLevelPressureOffsetMb
+        var prevTsSec: Long? = null
+        val rawRows = validRows.mapNotNull { row ->
+            val tsSec = row[0]?.toLong()?.takeIf { it > 0L } ?: return@mapNotNull null
+            val lullMph = if (row[1] == null) 0.0 else (parseValidWindMpsToMph(row[1]) ?: return@mapNotNull null)
+            val avgMph = if (row[2] == null) 0.0 else (parseValidWindMpsToMph(row[2]) ?: return@mapNotNull null)
+            val gustMph = if (row[3] == null) avgMph else (parseValidWindMpsToMph(row[3]) ?: return@mapNotNull null)
+            val dirDeg = (row[4]?.takeIf { it.isFinite() }?.toInt() ?: 0).coerceIn(0, 360)
+            val stepMin = prevTsSec?.let { prev ->
+                ((tsSec - prev) / 60.0).coerceIn(1.0, 180.0)
+            } ?: defaultStepMin
+            prevTsSec = tsSec
+
+            val stationPressureMb = row.getOrNull(6)?.takeIf { it.isFinite() && it in 700.0..1100.0 }
+            val pressureInHg = if (slpCalibrated) {
+                stationPressureMb?.let { UnitConversions.mbToInHg(it + slpOffset) }
+            } else {
+                null
+            }
+            val airTempF = row.getOrNull(7)?.takeIf { it.isFinite() }?.let(UnitConversions::celsiusToFahrenheit)
+            val humidityPct = row.getOrNull(8)?.takeIf { it.isFinite() }?.roundToInt()?.coerceIn(1, 100)
+            val dewPointF = if (airTempF != null && humidityPct != null) {
+                calculateDewPointF(airTempF, humidityPct)
+            } else {
+                null
+            }
+
+            // Raw physical haptic rain accumulated in this device obs_st bucket (field index 12, mm — never NearCast)
+            val rainMm = row.getOrNull(12)?.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+            val rainIn = UnitConversions.mmToInches(rainMm)
+            val rawRateInHr = if (rainIn > 0.0) (rainIn / stepMin) * 60.0 else 0.0
+            val calBaseIn = calibrateRainIncrementBase(rainIn, rawRateInHr)
+
+            HistoryPoint(
+                timestampMs = tsSec * 1000L,
+                avgMph = avgMph,
+                lullMph = lullMph,
+                gustMph = gustMph,
+                directionDeg = dirDeg,
+                rawRainIn = rainIn,
+                calibratedRainBaseIn = calBaseIn,
+                pressureInHg = pressureInHg,
+                dewPointF = dewPointF
+            )
+        }
+        val spanHours = ((safeEnd - startEpochSec) / 3600L).coerceAtLeast(1L)
+        val targetBuckets = when {
+            spanHours <= 36L -> 24
+            spanHours <= 7L * 24L -> 28
+            else -> 32
+        }
+        DeviceHistoryResult(
+            chartPoints = aggregateHistoryPoints(rawRows, targetBuckets = targetBuckets),
+            rawPoints = rawRows
+        )
+    }
+
+    suspend fun fetchStormWindowObservations(
+        token: String,
+        hours: Int = 24,
+        deviceId: Long,
+        stationId: Long? = null
+    ): List<StormObservation> {
+        val nowSec = System.currentTimeMillis() / 1000L
+        val startSec = nowSec - (hours.coerceIn(1, 24) * 3600L)
+        return fetchStormObservationsRange(
+            token = token,
+            startEpochSec = startSec,
+            endEpochSec = nowSec,
+            deviceId = deviceId,
+            stationId = stationId
+        )
+    }
+
+    suspend fun fetchStormObservationsRange(
+        token: String,
+        startEpochSec: Long,
+        endEpochSec: Long,
+        deviceId: Long,
+        stationId: Long? = null
+    ): List<StormObservation> = withContext(Dispatchers.IO) {
+        ensureSeaLevelPressureCalibrated(token, stationId)
+        val safeEnd = endEpochSec.coerceAtLeast(startEpochSec + 60L)
+        val response = restService.getDeviceObservations(
+            deviceId = deviceId,
+            timeStartSec = startEpochSec,
+            timeEndSec = safeEnd,
+            token = token
+        )
+        val slpCalibrated = seaLevelPressureOffsetCalibrated
+        val slpOffset = seaLevelPressureOffsetMb
+        response.obs.orEmpty().mapNotNull { row ->
+            if (row.size < 7) return@mapNotNull null
+            val tsSec = row[0]?.toLong()?.takeIf { it > 0L } ?: return@mapNotNull null
+            // Single-pass unit conversion for obs_st[1]=lull, [2]=avg, [3]=gust (m/s -> mph)
+            val lullMph = if (row[1] == null) 0.0 else (parseValidWindMpsToMph(row[1]) ?: return@mapNotNull null)
+            val avgMph = if (row[2] == null) 0.0 else (parseValidWindMpsToMph(row[2]) ?: return@mapNotNull null)
+            val gustMph = if (row[3] == null) avgMph else (parseValidWindMpsToMph(row[3]) ?: return@mapNotNull null)
+            val dirDeg = (row[4]?.takeIf { it.isFinite() }?.toInt() ?: 0).coerceIn(0, 360)
+            val stationPressureMb = row[6]?.takeIf { it.isFinite() } ?: 1013.25
+            val seaLevelPressureInHg = if (slpCalibrated && stationPressureMb in 700.0..1100.0) {
+                UnitConversions.mbToInHg(stationPressureMb + slpOffset)
+            } else {
+                0.0
+            }
+            val tempC = row.getOrNull(7)?.takeIf { it.isFinite() }
+            val humidityPct = row.getOrNull(8)?.takeIf { it.isFinite() }?.roundToInt()?.coerceIn(0, 100)
+            val illuminanceLux = row.getOrNull(9)?.takeIf { it.isFinite() }?.roundToInt()?.coerceAtLeast(0)
+            val solarWm2 = row.getOrNull(11)?.takeIf { it.isFinite() }?.roundToInt()?.coerceAtLeast(0)
+            // Raw 1-minute haptic rain accumulated over previous minute (obs_st field index 12, mm — never NearCast)
+            val rainMm = row.getOrNull(12)?.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+            // Strict Lightning Guard: obs_st[14]=avg distance (km), obs_st[15]=strike count (ignore distance when count == 0 or distance <= 0)
+            val strikeCount = (row.getOrNull(15)?.takeIf { it.isFinite() }?.toInt() ?: 0).coerceAtLeast(0)
+            val strikeDistKm = row.getOrNull(14)?.takeIf { it.isFinite() } ?: 0.0
+            val lightningAvgDistanceMi = if (strikeCount >= 1 && strikeDistKm > 0.0 && strikeDistKm <= MAX_VALID_STRIKE_DIST_KM) {
+                UnitConversions.kmToMiles(strikeDistKm)
+            } else {
+                null
+            }
+            val rainIn = UnitConversions.mmToInches(rainMm)
+            val airTempF = tempC?.let(UnitConversions::celsiusToFahrenheit)
+            val dewPointF = if (airTempF != null && humidityPct != null) {
+                calculateDewPointF(airTempF, humidityPct)
+            } else {
+                null
+            }
+            val wetBulbTempF = if (airTempF != null && humidityPct != null) {
+                calculateWetBulbTempF(airTempF, humidityPct, stationPressureMb)
+            } else {
+                null
+            }
+            val deltaTF = if (airTempF != null && wetBulbTempF != null) {
+                calculateDeltaTF(airTempF, wetBulbTempF)
+            } else {
+                null
+            }
+            StormObservation(
+                timestampMs = tsSec * 1000L,
+                avgMph = avgMph,
+                lullMph = lullMph,
+                gustMph = gustMph,
+                directionDeg = dirDeg,
+                pressureInHg = seaLevelPressureInHg,
+                stationPressureMb = stationPressureMb,
+                airTempF = airTempF,
+                relativeHumidityPct = humidityPct,
+                dewPointF = dewPointF,
+                wetBulbTempF = wetBulbTempF,
+                deltaTF = deltaTF,
+                solarRadiationWm2 = solarWm2,
+                illuminanceLux = illuminanceLux,
+                rainIntervalIn = rainIn,
+                rainRateInHr = rainIn * 60.0,
+                lightningCount = strikeCount,
+                lightningAvgDistanceMi = lightningAvgDistanceMi,
+                isRawObsSt = true,
+                isVerifiedLive = true
+            )
+        }.sortedBy { it.timestampMs }
+    }
+
+    fun observeLiveStream(
+        token: String,
+        deviceId: Long
+    ): Flow<WeatherFlowSocketEvent> = callbackFlow {
+        val wsUrl = "wss://ws.weatherflow.com/swd/data?token=$token"
+        val request = Request.Builder().url(wsUrl).build()
+
+        val listener = object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                trySend(WeatherFlowSocketEvent.Connected)
+                val ts = System.currentTimeMillis()
+                val rapidStart = JSONObject().apply {
+                    put("type", "listen_rapid_start")
+                    put("device_id", deviceId)
+                    put("id", "rapid_$ts")
+                }
+                val obsStart = JSONObject().apply {
+                    put("type", "listen_start")
+                    put("device_id", deviceId)
+                    put("id", "obs_$ts")
+                }
+                webSocket.send(rapidStart.toString())
+                webSocket.send(obsStart.toString())
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                parseSocketMessage(text)?.let { trySend(it) }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+                trySend(WeatherFlowSocketEvent.Disconnected(reason.ifBlank { "Closed ($code)" }))
+                close()
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                val msg = when (response?.code) {
+                    401, 403 -> "Unauthorized token — verify your WeatherFlow Personal Access Token"
+                    else -> t.localizedMessage ?: "WebSocket connection interrupted"
+                }
+                trySend(WeatherFlowSocketEvent.Disconnected(msg))
+                close()
+            }
+        }
+
+        val socket = okHttpClient.newWebSocket(request, listener)
+        awaitClose {
+            runCatching {
+                val rapidStop = JSONObject().apply {
+                    put("type", "listen_rapid_stop")
+                    put("device_id", deviceId)
+                    put("id", "rapid_stop")
+                }
+                socket.send(rapidStop.toString())
+                socket.close(1000, "Client detached")
+            }
+        }
+    }.flowOn(Dispatchers.IO)
+
+    private fun parseSocketMessage(rawJson: String): WeatherFlowSocketEvent? {
+        return runCatching {
+            val json = JSONObject(rawJson)
+            when (json.optString("type")) {
+                "rapid_wind" -> {
+                    val ob = json.optJSONArray("ob") ?: return null
+                    if (ob.length() < 3 || ob.isNull(0) || ob.isNull(1) || ob.isNull(2)) return null
+                    val epochSec = ob.optLong(0, -1L)
+                    if (epochSec <= 0L) return null
+                    // Exact rapid_wind indices: ob[1] = wind speed (m/s -> mph once), ob[2] = direction (deg)
+                    val speedMph = parseValidWindMpsToMph(ob.optDouble(1, Double.NaN)) ?: return null
+                    val dirDeg = ob.optInt(2, -1)
+                    if (dirDeg !in 0..360) return null
+                    WeatherFlowSocketEvent.RapidWind(
+                        timestampMs = epochSec * 1000L,
+                        speedMph = speedMph,
+                        directionDeg = dirDeg
+                    )
+                }
+
+                "obs_st" -> {
+                    val obsOuter = json.optJSONArray("obs") ?: return null
+                    val ob = obsOuter.optJSONArray(0) ?: return null
+                    if (ob.length() < 17 || ob.isNull(0)) return null
+                    val epochSec = ob.optLong(0, -1L)
+                    if (epochSec <= 0L) return null
+                    // Exact obs_st indices: ob[1]=lull, [2]=avg, [3]=gust (single-pass m/s -> mph, 0..120 mph)
+                    val lullMph = if (ob.isNull(1)) 0.0 else (parseValidWindMpsToMph(ob.optDouble(1, Double.NaN)) ?: return null)
+                    val avgMph = if (ob.isNull(2)) 0.0 else (parseValidWindMpsToMph(ob.optDouble(2, Double.NaN)) ?: return null)
+                    val gustMph = if (ob.isNull(3)) avgMph else (parseValidWindMpsToMph(ob.optDouble(3, Double.NaN)) ?: return null)
+                    val dirDeg = if (ob.isNull(4)) 0 else ob.optInt(4, 0).coerceIn(0, 360)
+                    val stationPressureMb = ob.optDouble(6, 1013.25).takeIf { it.isFinite() } ?: 1013.25
+                    val slpCalibrated = seaLevelPressureOffsetCalibrated
+                    val seaLevelPressureInHg = if (slpCalibrated && stationPressureMb in 700.0..1100.0) {
+                        UnitConversions.mbToInHg(stationPressureMb + seaLevelPressureOffsetMb)
+                    } else {
+                        0.0
+                    }
+                    val tempC = ob.optDouble(7, 18.0).takeIf { it.isFinite() } ?: 18.0
+                    val humidity = (ob.optDouble(8, 50.0).takeIf { it.isFinite() } ?: 50.0).roundToInt().coerceIn(0, 100)
+                    val lux = (ob.optDouble(9, 0.0).takeIf { it.isFinite() } ?: 0.0).roundToInt().coerceAtLeast(0)
+                    val uv = (ob.optDouble(10, 0.0).takeIf { it.isFinite() } ?: 0.0).coerceAtLeast(0.0)
+                    val solar = (ob.optDouble(11, 0.0).takeIf { it.isFinite() } ?: 0.0).roundToInt().coerceAtLeast(0)
+                    // Raw 1-minute physical haptic rain (obs_st field index 12, mm — bypassing NearCast)
+                    val rainMm = ob.optDouble(12, 0.0).let { if (!it.isFinite()) 0.0 else it.coerceAtLeast(0.0) }
+                    // Strict Lightning Guard: ob[14]=avg strike distance (km -> mi once), ob[15]=strike count
+                    // Explicitly ignore distance == 0.0 or uninitialized distance whenever strikeCount == 0
+                    val strikeCount = if (ob.isNull(15)) 0 else ob.optInt(15, 0).coerceAtLeast(0)
+                    val strikeDistKm = if (ob.isNull(14)) 0.0 else ob.optDouble(14, 0.0)
+                    val validStrikeDistMi = if (strikeCount >= 1 && strikeDistKm.isFinite() && strikeDistKm > 0.0 && strikeDistKm <= MAX_VALID_STRIKE_DIST_KM) {
+                        UnitConversions.kmToMiles(strikeDistKm)
+                    } else {
+                        null
+                    }
+                    val battery = ob.optDouble(16, 2.75).takeIf { it.isFinite() } ?: 2.75
+
+                    WeatherFlowSocketEvent.TempestObservation(
+                        timestampMs = epochSec * 1000L,
+                        windLullMph = lullMph,
+                        windAvgMph = avgMph,
+                        windGustMph = gustMph,
+                        windDirectionDeg = dirDeg,
+                        stationPressureMb = stationPressureMb,
+                        pressureInHg = seaLevelPressureInHg,
+                        isSeaLevelPressureCalibrated = slpCalibrated,
+                        airTempF = UnitConversions.celsiusToFahrenheit(tempC),
+                        humidityPct = humidity,
+                        illuminanceLux = lux,
+                        uvIndex = uv,
+                        solarRadiationWm2 = solar,
+                        rainIntervalIn = UnitConversions.mmToInches(rainMm),
+                        lightningCount = strikeCount,
+                        lightningAvgDistanceMi = validStrikeDistMi,
+                        batteryVolts = battery
+                    )
+                }
+
+                "evt_precip" -> {
+                    val evt = json.optJSONArray("evt") ?: return null
+                    if (evt.length() < 1 || evt.isNull(0)) return null
+                    val epochSec = evt.optLong(0, -1L)
+                    if (epochSec <= 0L) return null
+                    WeatherFlowSocketEvent.PrecipStart(
+                        timestampMs = epochSec * 1000L
+                    )
+                }
+
+                "evt_strike" -> {
+                    val evt = json.optJSONArray("evt") ?: return null
+                    if (evt.length() < 2 || evt.isNull(0) || evt.isNull(1)) return null
+                    val epochSec = evt.optLong(0, -1L)
+                    if (epochSec <= 0L) return null
+                    val strikeTsMs = epochSec * 1000L
+                    val nowMs = System.currentTimeMillis()
+                    // Reject stale or malformed evt_strike timestamps outside the last 5 minutes
+                    if (strikeTsMs < nowMs - EVT_STRIKE_MAX_AGE_MS || strikeTsMs > nowMs + 60_000L) return null
+                    // Reject zeroed/uninitialized distance (never coerce 0.0 -> 0.1 km)
+                    val distanceKm = evt.optDouble(1, Double.NaN)
+                    if (!distanceKm.isFinite() || distanceKm <= 0.0 || distanceKm > MAX_VALID_STRIKE_DIST_KM) return null
+                    val energy = evt.optDouble(2, 0.0).takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+                    WeatherFlowSocketEvent.LightningStrike(
+                        timestampMs = strikeTsMs,
+                        distanceMi = UnitConversions.kmToMiles(distanceKm),
+                        energy = energy
+                    )
+                }
+
+                else -> null
+            }
+        }.getOrNull()
+    }
+}
