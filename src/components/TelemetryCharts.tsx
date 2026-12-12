@@ -151,6 +151,9 @@ export const WindHistoryChart: React.FC<{
   isExpanded?: boolean;
   onToggleExpand?: () => void;
   expandedPoints?: HistoryPoint[];
+  overlayPoints?: HistoryPoint[];
+  expandedOverlayPoints?: HistoryPoint[];
+  showOverlay?: boolean;
   headerControls?: React.ReactNode;
   isLoading?: boolean;
 }> = ({
@@ -162,17 +165,30 @@ export const WindHistoryChart: React.FC<{
   isExpanded = false,
   onToggleExpand,
   expandedPoints,
+  overlayPoints,
+  expandedOverlayPoints,
+  showOverlay = false,
   headerControls,
   isLoading = false,
 }) => {
   const gradId = useId();
-  const activePoints =
-    isExpanded && expandedPoints && expandedPoints.length >= 2 ? expandedPoints : points;
+  const useExpandedSeries = isExpanded && expandedPoints && expandedPoints.length >= 2;
+  const activePoints = useExpandedSeries ? expandedPoints! : points;
+  const rawActiveOverlay = useExpandedSeries
+    ? expandedOverlayPoints && expandedOverlayPoints.length === activePoints.length
+      ? expandedOverlayPoints
+      : undefined
+    : overlayPoints && overlayPoints.length === activePoints.length
+    ? overlayPoints
+    : undefined;
+  const activeOverlayPoints = showOverlay ? rawActiveOverlay : undefined;
+  const hasOverlay = Boolean(activeOverlayPoints && activeOverlayPoints.length === activePoints.length);
+
   const w = 720;
-  const h = isExpanded ? 450 : 250;
+  const h = isExpanded ? 460 : 265;
   const pad = isExpanded
-    ? { top: 24, right: 24, bottom: 38, left: 50 }
-    : { top: 20, right: 20, bottom: 32, left: 46 };
+    ? { top: 24, right: 24, bottom: 38, left: 54 }
+    : { top: 20, right: 20, bottom: 34, left: 50 };
   const plotW = w - pad.left - pad.right;
   const plotH = h - pad.top - pad.bottom;
 
@@ -224,17 +240,36 @@ export const WindHistoryChart: React.FC<{
     );
   }
 
-  const maxSpeedMph = Math.max(
-    thresholdMph * 1.15,
-    15,
-    ...activePoints.map((p) => Math.max(p.gustMph, p.avgMph))
+  const uLabel = windUnitLabel(unit);
+  const thresholdDisplay = convertWindFromMph(thresholdMph, unit);
+  const rawMaxDisplay = Math.max(
+    0,
+    ...activePoints.map((p) => convertWindFromMph(Math.max(p.gustMph, p.avgMph), unit))
   );
+  const overlayMaxDisplay = hasOverlay
+    ? Math.max(
+        0,
+        ...activeOverlayPoints!.map((p) =>
+          convertWindFromMph(Math.max(p.gustMph, p.avgMph), unit)
+        )
+      )
+    : 0;
+  const peakNeededDisplay = Math.max(rawMaxDisplay, overlayMaxDisplay, thresholdDisplay * 1.12, 15);
+  const majorStep =
+    peakNeededDisplay <= 35 ? 5 : peakNeededDisplay <= 75 ? 10 : peakNeededDisplay <= 120 ? 15 : 20;
+  let yMaxDisplay = Math.ceil(peakNeededDisplay / majorStep) * majorStep;
+  if (yMaxDisplay - peakNeededDisplay < majorStep * 0.15) {
+    yMaxDisplay += majorStep;
+  }
+
   const minTs = activePoints[0].timestampMs;
   const maxTs = activePoints[activePoints.length - 1].timestampMs;
   const spanMs = Math.max(60_000, maxTs - minTs);
 
   const xFor = (i: number) => pad.left + (i / (activePoints.length - 1)) * plotW;
-  const yFor = (mph: number) => pad.top + plotH - (Math.max(0, mph) / maxSpeedMph) * plotH;
+  const yForDisplay = (valDisplay: number) =>
+    pad.top + plotH - (Math.max(0, valDisplay) / Math.max(1, yMaxDisplay)) * plotH;
+  const yFor = (mph: number) => yForDisplay(convertWindFromMph(mph, unit));
 
   const gustPath = activePoints
     .map((p, i) => `${i === 0 ? 'M' : 'L'} ${xFor(i)} ${yFor(p.gustMph)}`)
@@ -246,16 +281,33 @@ export const WindHistoryChart: React.FC<{
     .map((p, i) => `${i === 0 ? 'M' : 'L'} ${xFor(i)} ${yFor(p.lullMph)}`)
     .join(' ');
   const gustArea = `${gustPath} L ${xFor(activePoints.length - 1)} ${pad.top + plotH} L ${xFor(0)} ${pad.top + plotH} Z`;
+
+  const overlayGustPath = hasOverlay
+    ? activeOverlayPoints!
+        .map((p, i) => `${i === 0 ? 'M' : 'L'} ${xFor(i)} ${yFor(p.gustMph)}`)
+        .join(' ')
+    : '';
+  const overlayAvgPath = hasOverlay
+    ? activeOverlayPoints!
+        .map((p, i) => `${i === 0 ? 'M' : 'L'} ${xFor(i)} ${yFor(p.avgMph)}`)
+        .join(' ')
+    : '';
+
   const thresholdY = yFor(thresholdMph);
 
-  const yFractions = isExpanded
-    ? [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1]
-    : [0, 0.25, 0.5, 0.75, 1];
-  const yTicks = yFractions.map((f, idx) => ({
-    val: convertWindFromMph(maxSpeedMph * f, unit),
-    y: pad.top + plotH * (1 - f),
-    isMinor: isExpanded && idx % 2 === 1,
-  }));
+  // Crisp round Y-axis ticks (e.g. 0, 5, 10, 15, 20, 25...) with finer half-step grid lines when expanded
+  const tickStep = isExpanded ? majorStep / 2 : majorStep;
+  const yTicks: Array<{ val: number; y: number; isMinor: boolean }> = [];
+  const stepCount = Math.round(yMaxDisplay / tickStep);
+  for (let i = 0; i <= stepCount; i++) {
+    const val = i * tickStep;
+    const isMinor = isExpanded && i % 2 === 1;
+    yTicks.push({
+      val,
+      y: yForDisplay(val),
+      isMinor,
+    });
+  }
 
   const xTickIndices = isExpanded
     ? [0, 1, 2, 3, 4, 5, 6].map((step) =>
@@ -269,7 +321,8 @@ export const WindHistoryChart: React.FC<{
       ];
 
   const hovered = activeIdx != null ? activePoints[activeIdx] : null;
-  const uLabel = windUnitLabel(unit);
+  const hoveredOverlay =
+    hasOverlay && activeIdx != null ? activeOverlayPoints![activeIdx] : null;
   const cursorXFrac = activeIdx != null ? xFor(activeIdx) / w : 0;
 
   // Expanded inspection summary statistics
@@ -284,13 +337,24 @@ export const WindHistoryChart: React.FC<{
   const meanAvgMph = sumAvgMph / activePoints.length;
   const gustFactor = meanAvgMph >= 0.5 ? peakGustPt.gustMph / meanAvgMph : null;
 
+  let peakOverlayGustMph = 0;
+  let meanOverlayAvgMph = 0;
+  if (hasOverlay) {
+    let sumOv = 0;
+    for (const pt of activeOverlayPoints!) {
+      if (pt.gustMph > peakOverlayGustMph) peakOverlayGustMph = pt.gustMph;
+      sumOv += pt.avgMph;
+    }
+    meanOverlayAvgMph = sumOv / activeOverlayPoints!.length;
+  }
+
   return (
     <div
       className={`rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5 transition-all duration-300 ${
         isExpanded ? 'col-span-full ring-1 ring-sky-500/25 shadow-sm' : ''
       }`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
+      <div className="flex flex-wrap items-start justify-between gap-2.5 mb-2.5">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{title}</h3>
@@ -302,38 +366,55 @@ export const WindHistoryChart: React.FC<{
           </div>
           {hovered ? (
             <p className="text-xs font-mono-tabular text-sky-600 dark:text-sky-400 mt-0.5">
-              {formatTooltipTime(hovered.timestampMs)} · Gust{' '}
-              {convertWindFromMph(hovered.gustMph, unit).toFixed(1)} · Avg{' '}
-              {convertWindFromMph(hovered.avgMph, unit).toFixed(1)} · Lull{' '}
-              {convertWindFromMph(hovered.lullMph, unit).toFixed(1)} {uLabel} (
-              {Math.round(hovered.directionDeg)}° {degreesToCardinal(hovered.directionDeg)})
+              {formatTooltipTime(hovered.timestampMs)} ({Math.round(hovered.directionDeg)}°{' '}
+              {degreesToCardinal(hovered.directionDeg)}) · Raw G{' '}
+              {convertWindFromMph(hovered.gustMph, unit).toFixed(1)} / A{' '}
+              {convertWindFromMph(hovered.avgMph, unit).toFixed(1)} / L{' '}
+              {convertWindFromMph(hovered.lullMph, unit).toFixed(1)}
+              {hoveredOverlay
+                ? ` · 10m G ${convertWindFromMph(hoveredOverlay.gustMph, unit).toFixed(1)} / A ${convertWindFromMph(hoveredOverlay.avgMph, unit).toFixed(1)}`
+                : ''}{' '}
+              {uLabel}
             </p>
           ) : (
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Slide or hover across chart to inspect gust, sustained, lull &amp; bearing
+              {hasOverlay
+                ? 'Slide or hover across chart to compare Raw backyard vs 10m Open-Terrain estimates'
+                : 'Slide or hover across chart to inspect gust, sustained, lull & bearing'}
             </p>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-0.5 bg-amber-500 inline-block" /> Gust
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-0.5 bg-sky-500 inline-block" /> Avg
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-0.5 bg-emerald-500 inline-block" /> Lull
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-0.5 bg-rose-500 inline-block" /> Alert
-            </span>
-          </div>
-
+        <div className="flex flex-wrap items-center gap-2">
           {headerControls}
           {expandButton}
         </div>
+      </div>
+
+      {/* Clear 6-Series Legend Row */}
+      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-3">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-3 h-0.5 bg-amber-500 rounded-full inline-block" /> Gust
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-3 h-0.5 bg-sky-500 rounded-full inline-block" /> Avg
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-3 h-0 border-t-2 border-dashed border-emerald-500 inline-block" /> Lull
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-3 h-0 border-t-2 border-dashed border-rose-500 inline-block" /> Alert
+        </span>
+        {hasOverlay && (
+          <>
+            <span className="inline-flex items-center gap-1.5 text-purple-600 dark:text-purple-300">
+              <span className="w-3 h-0.5 bg-purple-500 rounded-full inline-block" /> 10m Open Gust
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-cyan-600 dark:text-cyan-300">
+              <span className="w-3 h-0 border-t-2 border-dashed border-cyan-400 inline-block" /> 10m Open Avg
+            </span>
+          </>
+        )}
       </div>
 
       <div
@@ -344,32 +425,66 @@ export const WindHistoryChart: React.FC<{
         {hovered && activeIdx != null && (
           <div
             className={`pointer-events-none absolute top-1 z-20 rounded-xl bg-slate-900/95 dark:bg-slate-950/95 text-white border border-slate-700/80 shadow-lg backdrop-blur-sm font-mono-tabular whitespace-nowrap ${
-              isExpanded ? 'px-3.5 py-2.5 text-xs' : 'px-2.5 py-1.5 text-[11px]'
+              isExpanded ? 'px-3.5 py-2.5 text-xs' : 'px-2.5 py-2 text-[11px]'
             }`}
             style={{
               left: `${cursorXFrac * 100}%`,
-              transform: `translateX(${-clamp(cursorXFrac, 0.04, 0.96) * 100}%)`,
+              transform: `translateX(${-clamp(cursorXFrac, 0.06, 0.94) * 100}%)`,
             }}
           >
             <div
               className={`${
                 isExpanded ? 'text-[11px]' : 'text-[10px]'
-              } text-slate-300 font-medium`}
+              } text-slate-300 font-medium border-b border-slate-700/80 pb-1 mb-1`}
             >
               {formatTooltipTime(hovered.timestampMs)} · {Math.round(hovered.directionDeg)}°{' '}
               {degreesToCardinal(hovered.directionDeg)}
             </div>
-            <div className={`flex items-center ${isExpanded ? 'gap-3 mt-1' : 'gap-2 mt-0.5'}`}>
-              <span className={`text-amber-400 font-bold ${isExpanded ? 'text-sm' : ''}`}>
-                Gust {convertWindFromMph(hovered.gustMph, unit).toFixed(1)}
-              </span>
-              <span className={`text-sky-400 font-bold ${isExpanded ? 'text-sm' : ''}`}>
-                Avg {convertWindFromMph(hovered.avgMph, unit).toFixed(1)}
-              </span>
-              <span className={`text-emerald-400 font-semibold ${isExpanded ? 'text-xs' : ''}`}>
-                Lull {convertWindFromMph(hovered.lullMph, unit).toFixed(1)} {uLabel}
-              </span>
-            </div>
+            {hoveredOverlay ? (
+              <div className={`grid grid-cols-2 ${isExpanded ? 'gap-4' : 'gap-3'}`}>
+                <div>
+                  <div className="text-[9.5px] uppercase tracking-wider text-slate-400">
+                    Raw ({uLabel})
+                  </div>
+                  <div className="flex items-center gap-1.5 mt-0.5">
+                    <span className="text-amber-400 font-bold">
+                      G {convertWindFromMph(hovered.gustMph, unit).toFixed(1)}
+                    </span>
+                    <span className="text-sky-400 font-bold">
+                      A {convertWindFromMph(hovered.avgMph, unit).toFixed(1)}
+                    </span>
+                    <span className="text-emerald-400 font-semibold">
+                      L {convertWindFromMph(hovered.lullMph, unit).toFixed(1)}
+                    </span>
+                  </div>
+                </div>
+                <div className="border-l border-slate-700/80 pl-2.5">
+                  <div className="text-[9.5px] uppercase tracking-wider text-purple-300">
+                    10m Open ({uLabel})
+                  </div>
+                  <div className="flex items-center gap-1.5 mt-0.5">
+                    <span className="text-purple-400 font-bold">
+                      G {convertWindFromMph(hoveredOverlay.gustMph, unit).toFixed(1)}
+                    </span>
+                    <span className="text-cyan-400 font-bold">
+                      A {convertWindFromMph(hoveredOverlay.avgMph, unit).toFixed(1)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className={`flex items-center ${isExpanded ? 'gap-3 mt-1' : 'gap-2 mt-0.5'}`}>
+                <span className={`text-amber-400 font-bold ${isExpanded ? 'text-sm' : ''}`}>
+                  Gust {convertWindFromMph(hovered.gustMph, unit).toFixed(1)}
+                </span>
+                <span className={`text-sky-400 font-bold ${isExpanded ? 'text-sm' : ''}`}>
+                  Avg {convertWindFromMph(hovered.avgMph, unit).toFixed(1)}
+                </span>
+                <span className={`text-emerald-400 font-semibold ${isExpanded ? 'text-xs' : ''}`}>
+                  Lull {convertWindFromMph(hovered.lullMph, unit).toFixed(1)} {uLabel}
+                </span>
+              </div>
+            )}
           </div>
         )}
 
@@ -379,7 +494,7 @@ export const WindHistoryChart: React.FC<{
         >
           <defs>
             <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#F59E0B" stopOpacity="0.24" />
+              <stop offset="0%" stopColor="#F59E0B" stopOpacity="0.22" />
               <stop offset="100%" stopColor="#F59E0B" stopOpacity="0.01" />
             </linearGradient>
           </defs>
@@ -401,18 +516,18 @@ export const WindHistoryChart: React.FC<{
               />
               <text
                 x={pad.left - 8}
-                y={t.y + 3.5}
+                y={t.y + 4}
                 textAnchor="end"
-                className={`fill-slate-400 font-mono ${
-                  t.isMinor ? 'text-[9px] opacity-75' : 'text-[10px]'
+                className={`fill-slate-500 dark:fill-slate-400 font-mono ${
+                  t.isMinor ? 'text-[10px] opacity-75' : 'text-[12px] font-semibold'
                 }`}
               >
-                {isExpanded && maxSpeedMph < 20 ? t.val.toFixed(1) : t.val.toFixed(0)}
+                {Number.isInteger(t.val) ? t.val.toFixed(0) : t.val.toFixed(1)}
               </text>
             </g>
           ))}
 
-          {/* Threshold dashed line */}
+          {/* Red dashed Alert Threshold line with inline Alert: XX mph label */}
           {thresholdY >= pad.top && thresholdY <= pad.top + plotH && (
             <g>
               <line
@@ -421,23 +536,22 @@ export const WindHistoryChart: React.FC<{
                 x2={w - pad.right}
                 y2={thresholdY}
                 stroke="#EF4444"
-                strokeOpacity="0.65"
-                strokeWidth="1.2"
-                strokeDasharray="5 4"
+                strokeOpacity="0.78"
+                strokeWidth="1.4"
+                strokeDasharray="6 4"
               />
-              {isExpanded && (
-                <text
-                  x={w - pad.right - 4}
-                  y={thresholdY - 5}
-                  textAnchor="end"
-                  className="fill-rose-500 font-mono text-[9.5px] font-semibold"
-                >
-                  Alert {convertWindFromMph(thresholdMph, unit).toFixed(0)} {uLabel}
-                </text>
-              )}
+              <text
+                x={w - pad.right - 4}
+                y={Math.max(pad.top + 11, thresholdY - 5)}
+                textAnchor="end"
+                className="fill-rose-500 dark:fill-rose-400 font-mono text-[10.5px] font-bold"
+              >
+                Alert: {Math.round(thresholdDisplay)} {uLabel}
+              </text>
             </g>
           )}
 
+          {/* Raw Backyard Wind Series */}
           <path d={gustArea} fill={`url(#${gradId})`} />
           <path
             d={gustPath}
@@ -450,17 +564,40 @@ export const WindHistoryChart: React.FC<{
             d={avgPath}
             fill="none"
             stroke="#0EA5E9"
-            strokeWidth={isExpanded ? '2.5' : '2.2'}
+            strokeWidth={isExpanded ? '2.4' : '2.1'}
             strokeLinejoin="round"
           />
           <path
             d={lullPath}
             fill="none"
             stroke="#10B981"
-            strokeWidth="1.3"
+            strokeWidth="1.4"
             strokeDasharray="3 3"
-            strokeOpacity="0.8"
+            strokeOpacity="0.85"
           />
+
+          {/* 10m Open-Terrain Estimated Overlay Series (Purple Gust + Dashed Cyan Avg) */}
+          {hasOverlay && (
+            <g>
+              <path
+                d={overlayGustPath}
+                fill="none"
+                stroke="#A855F7"
+                strokeWidth={isExpanded ? '2.4' : '2.1'}
+                strokeLinejoin="round"
+                strokeOpacity="0.95"
+              />
+              <path
+                d={overlayAvgPath}
+                fill="none"
+                stroke="#06B6D4"
+                strokeWidth={isExpanded ? '2' : '1.75'}
+                strokeDasharray="5 3"
+                strokeLinejoin="round"
+                strokeOpacity="0.92"
+              />
+            </g>
+          )}
 
           {activeIdx != null && (
             <g>
@@ -472,6 +609,26 @@ export const WindHistoryChart: React.FC<{
                 className="stroke-sky-500/80 dark:stroke-sky-400/80"
                 strokeWidth={isExpanded ? '1.5' : '1.25'}
               />
+              {hoveredOverlay && (
+                <>
+                  <circle
+                    cx={xFor(activeIdx)}
+                    cy={yFor(hoveredOverlay.gustMph)}
+                    r={isExpanded ? '5.5' : '4.5'}
+                    fill="#A855F7"
+                    className="stroke-white dark:stroke-[#111827]"
+                    strokeWidth="1.8"
+                  />
+                  <circle
+                    cx={xFor(activeIdx)}
+                    cy={yFor(hoveredOverlay.avgMph)}
+                    r={isExpanded ? '4.8' : '4'}
+                    fill="#06B6D4"
+                    className="stroke-white dark:stroke-[#111827]"
+                    strokeWidth="1.6"
+                  />
+                </>
+              )}
               <circle
                 cx={xFor(activeIdx)}
                 cy={yFor(activePoints[activeIdx].gustMph)}
@@ -505,7 +662,7 @@ export const WindHistoryChart: React.FC<{
               x={xFor(idx)}
               y={h - 10}
               textAnchor={i === 0 ? 'start' : i === xTickIndices.length - 1 ? 'end' : 'middle'}
-              className="fill-slate-400 font-mono text-[10px]"
+              className="fill-slate-500 dark:fill-slate-400 font-mono text-[10.5px]"
             >
               {formatAxisTime(activePoints[idx].timestampMs, spanMs)}
             </text>
@@ -518,10 +675,17 @@ export const WindHistoryChart: React.FC<{
         <div className="mt-4 pt-3.5 border-t border-[#E6ECF5] dark:border-[#1E293B] grid grid-cols-2 sm:grid-cols-4 gap-2.5">
           <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/75 border border-[#E6ECF5] dark:border-[#1E293B] px-3 py-2.5">
             <div className="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Peak Gust
+              Peak Gust {hasOverlay ? '(Raw / 10m)' : ''}
             </div>
             <div className="text-sm font-mono-tabular font-bold text-amber-600 dark:text-amber-400 mt-0.5">
-              {convertWindFromMph(peakGustPt.gustMph, unit).toFixed(1)} {uLabel}{' '}
+              {convertWindFromMph(peakGustPt.gustMph, unit).toFixed(1)}
+              {hasOverlay && (
+                <span className="text-purple-600 dark:text-purple-400">
+                  {' '}
+                  / {convertWindFromMph(peakOverlayGustMph, unit).toFixed(1)}
+                </span>
+              )}{' '}
+              {uLabel}{' '}
               <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                 {degreesToCardinal(peakGustPt.directionDeg)}
               </span>
@@ -533,10 +697,17 @@ export const WindHistoryChart: React.FC<{
 
           <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/75 border border-[#E6ECF5] dark:border-[#1E293B] px-3 py-2.5">
             <div className="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Mean Sustained
+              Mean Avg {hasOverlay ? '(Raw / 10m)' : ''}
             </div>
             <div className="text-sm font-mono-tabular font-bold text-sky-600 dark:text-sky-400 mt-0.5">
-              {convertWindFromMph(meanAvgMph, unit).toFixed(1)} {uLabel}
+              {convertWindFromMph(meanAvgMph, unit).toFixed(1)}
+              {hasOverlay && (
+                <span className="text-cyan-600 dark:text-cyan-400">
+                  {' '}
+                  / {convertWindFromMph(meanOverlayAvgMph, unit).toFixed(1)}
+                </span>
+              )}{' '}
+              {uLabel}
             </div>
             <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
               Window average

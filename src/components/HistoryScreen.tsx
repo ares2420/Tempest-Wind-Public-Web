@@ -106,6 +106,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
   onOpenSettings,
 }) => {
   const [show10m, setShow10m] = useState(preferences.isCompass10mMode);
+  const [show10mOverlay, setShow10mOverlay] = useState(true);
   const [isWindChartExpanded, setIsWindChartExpanded] = useState(false);
   const [startInput, setStartInput] = useState<string>(() =>
     toLocalDateTimeInputValue(customStartMs)
@@ -131,20 +132,36 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
     preferences.personalAccessToken.trim() && stationConnection.deviceId
   );
 
+  const openChartPoints = useMemo(
+    () => adjustHistoryPointsForOpenTerrain(chartPoints, openTerrainTrim, siteCalibration, true),
+    [chartPoints, openTerrainTrim, siteCalibration]
+  );
+
   const displayedChartPoints = useMemo(() => {
     if (!show10m) return chartPoints;
-    return adjustHistoryPointsForOpenTerrain(chartPoints, openTerrainTrim, siteCalibration, true);
-  }, [chartPoints, show10m, openTerrainTrim, siteCalibration]);
+    return openChartPoints;
+  }, [chartPoints, openChartPoints, show10m]);
 
   const displayedRawPoints = useMemo(() => {
     if (!show10m) return rawPoints;
     return adjustHistoryPointsForOpenTerrain(rawPoints, openTerrainTrim, siteCalibration, true);
   }, [rawPoints, show10m, openTerrainTrim, siteCalibration]);
 
-  // Higher-resolution dataset for expanded Daily Wind Trends inspection (~4x finer buckets)
-  const expandedWindPoints = useMemo(
-    () => aggregateHistoryPoints(displayedRawPoints, 96),
-    [displayedRawPoints]
+  // Higher-resolution raw & 10m open datasets for expanded Daily Wind Trends inspection
+  const expandedRawWindPoints = useMemo(
+    () => aggregateHistoryPoints(rawPoints, 96),
+    [rawPoints]
+  );
+
+  const expandedOpenWindPoints = useMemo(
+    () =>
+      adjustHistoryPointsForOpenTerrain(
+        expandedRawWindPoints,
+        openTerrainTrim,
+        siteCalibration,
+        true
+      ),
+    [expandedRawWindPoints, openTerrainTrim, siteCalibration]
   );
 
   const rawSummary = useMemo(() => {
@@ -481,20 +498,39 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
         />
       </div>
 
-      {/* Main Daily Wind Trends Chart with + / − Full-Width Expansion */}
+      {/* Main Daily Wind Trends Chart: Raw Backyard + Simultaneous 10m Open-Terrain Overlay */}
       <WindHistoryChart
-        points={displayedChartPoints}
-        expandedPoints={expandedWindPoints}
+        points={chartPoints}
+        expandedPoints={expandedRawWindPoints}
+        overlayPoints={openChartPoints}
+        expandedOverlayPoints={expandedOpenWindPoints}
+        showOverlay={show10mOverlay}
         unit={windUnit}
         thresholdMph={gustThresholdMph}
-        title={`Daily Wind Trends (${rangeDisplayLabel} · ${show10m ? '10m Open Terrain Est' : 'Raw Sensor'})`}
+        title={`Daily Wind Trends (${rangeDisplayLabel})`}
         expandable
         isExpanded={isWindChartExpanded}
         onToggleExpand={() => setIsWindChartExpanded((prev) => !prev)}
         isLoading={isLoading}
         headerControls={
-          <div className="flex items-center gap-1.5">
-            <CompassScalePillToggle is10mMode={show10m} onSelect10mMode={setShow10m} />
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShow10mOverlay((prev) => !prev)}
+              aria-pressed={show10mOverlay}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
+                show10mOverlay
+                  ? 'bg-purple-500/15 border-purple-500 text-purple-700 dark:bg-purple-500/20 dark:border-purple-400 dark:text-purple-200'
+                  : 'bg-[#EEF2F7] dark:bg-[#1A2234] border-[#DCE3EE] dark:border-[#1E293B] text-slate-600 dark:text-slate-400 hover:border-purple-400 hover:text-purple-600 dark:hover:text-purple-300'
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full transition-colors ${
+                  show10mOverlay ? 'bg-purple-500 dark:bg-purple-400' : 'bg-slate-400 dark:bg-slate-500'
+                }`}
+              />
+              10m Open Overlay
+            </button>
             <UnitPillToggle selectedUnit={windUnit} onSelectUnit={onSelectUnit} />
           </div>
         }
