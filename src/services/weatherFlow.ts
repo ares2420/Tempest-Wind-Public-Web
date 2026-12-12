@@ -248,16 +248,31 @@ class WeatherFlowClient {
     return this.seaLevelPressureOffsetCalibrated ? this.seaLevelPressureOffsetMb : null;
   }
 
-  private async fetchProxyJson(path: string, token: string): Promise<any> {
+  private static readonly REST_BASE = 'https://swd.weatherflow.com/swd/rest';
+
+  private async fetchWeatherFlowJson(endpointPath: string, token: string, queryParams?: Record<string, string | number>): Promise<any> {
     const cleanedToken = sanitizePersonalAccessToken(token);
-    const res = await fetch(path, {
+    const params = new URLSearchParams();
+    if (queryParams) {
+      for (const [k, v] of Object.entries(queryParams)) {
+        params.set(k, String(v));
+      }
+    }
+    params.set('token', cleanedToken);
+    const url = `${WeatherFlowClient.REST_BASE}${endpointPath}?${params.toString()}`;
+    const res = await fetch(url, {
       method: 'GET',
       headers: {
         Accept: 'application/json',
-        'X-Tempest-Token': cleanedToken,
       },
     });
-    const data = await res.json().catch(() => null);
+    const text = await res.text();
+    let data: any = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = text || null;
+    }
     if (!res.ok) {
       throw new Error(extractReadableErrorMessage(data, res.status));
     }
@@ -274,7 +289,7 @@ class WeatherFlowClient {
   public async discoverStations(token: string): Promise<StationConnectionConfig[]> {
     const cleaned = sanitizePersonalAccessToken(token);
     if (!cleaned) return [];
-    const data = await this.fetchProxyJson('/api/weatherflow/stations', cleaned);
+    const data = await this.fetchWeatherFlowJson('/stations', cleaned);
     const stations: RawStationMetadataDto[] = Array.isArray(data?.stations) ? data.stations : [];
 
     return stations
@@ -336,8 +351,8 @@ class WeatherFlowClient {
       openTerrainTrim = 1.0,
     } = params;
 
-    const data = await this.fetchProxyJson(
-      `/api/weatherflow/observations/station/${stationId}`,
+    const data = await this.fetchWeatherFlowJson(
+      `/observations/station/${encodeURIComponent(String(stationId))}`,
       token
     );
     const latest = Array.isArray(data?.obs) ? data.obs[0] : null;
@@ -474,9 +489,10 @@ class WeatherFlowClient {
     await this.ensureSeaLevelPressureCalibrated(token, stationId);
 
     const safeEnd = Math.max(endEpochSec, startEpochSec + 3600);
-    const data = await this.fetchProxyJson(
-      `/api/weatherflow/observations/device/${deviceId}?time_start=${startEpochSec}&time_end=${safeEnd}`,
-      token
+    const data = await this.fetchWeatherFlowJson(
+      `/observations/device/${encodeURIComponent(String(deviceId))}`,
+      token,
+      { time_start: startEpochSec, time_end: safeEnd }
     );
 
     const obsRows: unknown[][] = Array.isArray(data?.obs) ? data.obs : [];
@@ -561,9 +577,10 @@ class WeatherFlowClient {
 
     const nowSec = Math.floor(Date.now() / 1000);
     const startSec = nowSec - clamp(hours, 1, 24) * 3600;
-    const data = await this.fetchProxyJson(
-      `/api/weatherflow/observations/device/${deviceId}?time_start=${startSec}&time_end=${nowSec}`,
-      token
+    const data = await this.fetchWeatherFlowJson(
+      `/observations/device/${encodeURIComponent(String(deviceId))}`,
+      token,
+      { time_start: startSec, time_end: nowSec }
     );
 
     const obsRows: unknown[][] = Array.isArray(data?.obs) ? data.obs : [];

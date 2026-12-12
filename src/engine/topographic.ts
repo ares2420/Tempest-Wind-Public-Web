@@ -256,11 +256,19 @@ export async function fetchAndComputeGpsCalibration(params: {
   const lonsParam = grid.map((p) => p.lonDeg.toFixed(5)).join(',');
 
   const res = await fetch(
-    `/api/elevation?latitude=${encodeURIComponent(latsParam)}&longitude=${encodeURIComponent(lonsParam)}`
+    `https://api.open-meteo.com/v1/elevation?latitude=${encodeURIComponent(latsParam)}&longitude=${encodeURIComponent(lonsParam)}`,
+    {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    }
   );
-  const payload = await res.json();
+  const payload = await res.json().catch(() => null);
   if (!res.ok) {
-    throw new Error(payload?.error || `Open-Meteo Elevation API returned HTTP ${res.status}`);
+    const errMsg =
+      (typeof payload?.reason === 'string' && payload.reason) ||
+      (typeof payload?.error === 'string' && payload.error) ||
+      `Open-Meteo Elevation API returned HTTP ${res.status}`;
+    throw new Error(errMsg);
   }
   const elevArr: unknown = payload?.elevation;
   if (!Array.isArray(elevArr) || elevArr.length < 17) {
