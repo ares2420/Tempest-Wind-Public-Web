@@ -30,7 +30,12 @@ import {
   computeWindDistribution,
 } from './engine/meteorology';
 import { beaufortDescriptionForMph, formatWindValue, windUnitLabel } from './engine/units';
-import { weatherFlowClient, WeatherFlowSocketEvent } from './services/weatherFlow';
+import {
+  extractReadableErrorMessage,
+  sanitizePersonalAccessToken,
+  weatherFlowClient,
+  WeatherFlowSocketEvent,
+} from './services/weatherFlow';
 import { clearStoredCredentials, loadPreferences, savePreferences } from './services/storage';
 import {
   requestBrowserNotificationPermission,
@@ -158,7 +163,7 @@ export default function App() {
     }
   }, [todayRawRainIn, observations24h.length]);
 
-  const token = preferences.personalAccessToken.trim();
+  const token = sanitizePersonalAccessToken(preferences.personalAccessToken);
   const stationId = preferences.stationConnection.stationId;
   const deviceId = preferences.stationConnection.deviceId;
   const isConfigured = Boolean(token && stationId && deviceId);
@@ -220,7 +225,7 @@ export default function App() {
         if (!cancelled) {
           setStreamStatus({
             kind: 'error',
-            message: err instanceof Error ? err.message : 'Failed to load station telemetry.',
+            message: extractReadableErrorMessage(err),
           });
         }
       } finally {
@@ -451,7 +456,7 @@ export default function App() {
       setHistoryChartPoints(res.chartPoints);
       setHistoryRawPoints(res.rawPoints);
     } catch (err) {
-      setHistoryError(err instanceof Error ? err.message : 'Unable to fetch historical observations.');
+      setHistoryError(extractReadableErrorMessage(err));
     } finally {
       setIsHistoryLoading(false);
     }

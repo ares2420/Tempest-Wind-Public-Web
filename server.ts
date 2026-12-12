@@ -10,12 +10,54 @@ const WEATHERFLOW_BASE = 'https://swd.weatherflow.com/swd/rest';
 const OPEN_METEO_ELEVATION_URL = 'https://api.open-meteo.com/v1/elevation';
 const UPSTREAM_TIMEOUT_MS = 15_000;
 
+const UNAUTHORIZED_TOKEN_MESSAGE =
+  'Invalid or unauthorized Personal Access Token. Please verify your 36-character token from tempestwx.com.';
+
 function extractToken(req: express.Request): string | null {
   const headerToken = req.header('x-tempest-token');
   if (typeof headerToken !== 'string') return null;
-  const trimmed = headerToken.trim();
-  if (!trimmed || trimmed.length > 256 || /\s/.test(trimmed)) return null;
-  return trimmed;
+  const cleaned = headerToken.trim().replace(/^(?:bearer\s+)+/i, '').trim();
+  if (!cleaned || cleaned.length > 256 || /\s/.test(cleaned)) return null;
+  return cleaned;
+}
+
+function extractUpstreamErrorMessage(data: unknown, httpStatus: number): string {
+  if (httpStatus === 401 || httpStatus === 403) {
+    return UNAUTHORIZED_TOKEN_MESSAGE;
+  }
+  if (data && typeof data === 'object') {
+    const obj = data as Record<string, any>;
+    const statusCode = Number(obj?.status?.status_code);
+    if (statusCode === 401 || statusCode === 403) {
+      return UNAUTHORIZED_TOKEN_MESSAGE;
+    }
+    if (typeof obj?.status?.status_message === 'string' && obj.status.status_message.trim()) {
+      return obj.status.status_message.trim();
+    }
+    if (typeof obj?.error === 'string' && obj.error.trim()) {
+      return obj.error.trim();
+    }
+    if (obj?.error && typeof obj.error === 'object') {
+      if (typeof obj.error.message === 'string' && obj.error.message.trim()) {
+        return obj.error.message.trim();
+      }
+      if (typeof obj.error.status_message === 'string' && obj.error.status_message.trim()) {
+        return obj.error.status_message.trim();
+      }
+    }
+    if (typeof obj?.message === 'string' && obj.message.trim()) {
+      return obj.message.trim();
+    }
+    try {
+      return JSON.stringify(data);
+    } catch {
+      return `WeatherFlow API returned HTTP ${httpStatus}`;
+    }
+  }
+  if (typeof data === 'string' && data.trim()) {
+    return data.trim();
+  }
+  return `WeatherFlow API returned HTTP ${httpStatus}`;
 }
 
 function parsePositiveInt(value: unknown): number | null {
@@ -80,8 +122,8 @@ async function startServer() {
     try {
       const url = `${WEATHERFLOW_BASE}/stations?token=${encodeURIComponent(token)}`;
       const { status, data } = await fetchJsonUpstream(url);
-      if (status === 401 || status === 403) {
-        res.status(status).json({ error: 'Unauthorized token — verify your WeatherFlow Personal Access Token.' });
+      if (status < 200 || status >= 300) {
+        res.status(status).json({ error: extractUpstreamErrorMessage(data, status) });
         return;
       }
       res.status(status).json(data);
@@ -110,8 +152,8 @@ async function startServer() {
     try {
       const url = `${WEATHERFLOW_BASE}/observations/station/${stationId}?token=${encodeURIComponent(token)}`;
       const { status, data } = await fetchJsonUpstream(url);
-      if (status === 401 || status === 403) {
-        res.status(status).json({ error: 'Unauthorized token — verify your WeatherFlow Personal Access Token.' });
+      if (status < 200 || status >= 300) {
+        res.status(status).json({ error: extractUpstreamErrorMessage(data, status) });
         return;
       }
       res.status(status).json(data);
@@ -149,8 +191,8 @@ async function startServer() {
         `${WEATHERFLOW_BASE}/observations/device/${deviceId}` +
         `?time_start=${timeStart}&time_end=${timeEnd}&token=${encodeURIComponent(token)}`;
       const { status, data } = await fetchJsonUpstream(url);
-      if (status === 401 || status === 403) {
-        res.status(status).json({ error: 'Unauthorized token — verify your WeatherFlow Personal Access Token.' });
+      if (status < 200 || status >= 300) {
+        res.status(status).json({ error: extractUpstreamErrorMessage(data, status) });
         return;
       }
       res.status(status).json(data);

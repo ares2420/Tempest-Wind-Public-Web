@@ -173,6 +173,56 @@ export function aggregateHistoryPoints(points: HistoryPoint[], targetBuckets = 2
   return result;
 }
 
+export const UNAUTHORIZED_TOKEN_MESSAGE =
+  'Invalid or unauthorized Personal Access Token. Please verify your 36-character token from tempestwx.com.';
+
+export function sanitizePersonalAccessToken(rawToken: string): string {
+  return rawToken.trim().replace(/^(?:bearer\s+)+/i, '').trim();
+}
+
+export function extractReadableErrorMessage(err: unknown, httpStatus?: number): string {
+  if (httpStatus === 401 || httpStatus === 403) {
+    return UNAUTHORIZED_TOKEN_MESSAGE;
+  }
+  if (typeof err === 'string') {
+    const trimmed = err.trim();
+    if (trimmed && trimmed !== '[object Object]') return trimmed;
+  }
+  if (err instanceof Error) {
+    const msg = typeof err.message === 'string' ? err.message.trim() : '';
+    if (msg && msg !== '[object Object]') return msg;
+  }
+  if (err && typeof err === 'object') {
+    const obj = err as Record<string, any>;
+    const statusCode = Number(obj?.status?.status_code ?? obj?.statusCode ?? obj?.code);
+    if (statusCode === 401 || statusCode === 403) {
+      return UNAUTHORIZED_TOKEN_MESSAGE;
+    }
+    if (typeof obj?.status?.status_message === 'string' && obj.status.status_message.trim()) {
+      return obj.status.status_message.trim();
+    }
+    if (typeof obj?.error === 'string' && obj.error.trim() && obj.error.trim() !== '[object Object]') {
+      return obj.error.trim();
+    }
+    if (obj?.error && typeof obj.error === 'object') {
+      const nested = extractReadableErrorMessage(obj.error);
+      if (nested) return nested;
+    }
+    if (typeof obj?.message === 'string' && obj.message.trim() && obj.message.trim() !== '[object Object]') {
+      return obj.message.trim();
+    }
+    try {
+      const serialized = JSON.stringify(err);
+      if (serialized && serialized !== '{}') return serialized;
+    } catch {
+      // Fall through to generic fallback
+    }
+  }
+  return httpStatus
+    ? `WeatherFlow API returned HTTP ${httpStatus}`
+    : 'Station discovery failed. Please check your token and network connection.';
+}
+
 class WeatherFlowClient {
   private seaLevelPressureOffsetMb = 0.0;
   private seaLevelPressureOffsetCalibrated = false;
@@ -199,24 +249,32 @@ class WeatherFlowClient {
   }
 
   private async fetchProxyJson(path: string, token: string): Promise<any> {
+    const cleanedToken = sanitizePersonalAccessToken(token);
     const res = await fetch(path, {
       method: 'GET',
       headers: {
         Accept: 'application/json',
-        'X-Tempest-Token': token.trim(),
+        'X-Tempest-Token': cleanedToken,
       },
     });
-    const data = await res.json().catch(() => ({}));
+    const data = await res.json().catch(() => null);
     if (!res.ok) {
-      throw new Error(data?.error || `WeatherFlow API returned HTTP ${res.status}`);
+      throw new Error(extractReadableErrorMessage(data, res.status));
     }
-    return data;
+    const wfStatusCode = Number(data?.status?.status_code);
+    if (wfStatusCode === 401 || wfStatusCode === 403) {
+      throw new Error(UNAUTHORIZED_TOKEN_MESSAGE);
+    }
+    if (Number.isFinite(wfStatusCode) && wfStatusCode !== 0 && wfStatusCode !== 200) {
+      throw new Error(extractReadableErrorMessage(data, wfStatusCode));
+    }
+    return data ?? {};
   }
 
   public async discoverStations(token: string): Promise<StationConnectionConfig[]> {
-    const trimmed = token.trim();
-    if (!trimmed) return [];
-    const data = await this.fetchProxyJson('/api/weatherflow/stations', trimmed);
+    const cleaned = sanitizePersonalAccessToken(token);
+    if (!cleaned) return [];
+    const data = await this.fetchProxyJson('/api/weatherflow/stations', cleaned);
     const stations: RawStationMetadataDto[] = Array.isArray(data?.stations) ? data.stations : [];
 
     return stations
@@ -716,13 +774,14 @@ class WeatherFlowClient {
 
     const connect = () => {
       if (closedByClient) return;
-      const wsUrl = `wss://ws.weatherflow.com/swd/data?token=${encodeURIComponent(token.trim())}`;
+      const cleanedToken = sanitizePersonalAccessToken(token);
+      const wsUrl = `wss://ws.weatherflow.com/swd/data?token=${encodeURIComponent(cleanedToken)}`;
       try {
         socket = new WebSocket(wsUrl);
       } catch (err) {
         onEvent({
           type: 'disconnected',
-          reason: err instanceof Error ? err.message : 'Unable to initialize WebSocket',
+          reason: extractReadableErrorMessage(err),
         });
         return;
       }
@@ -762,7 +821,7 @@ class WeatherFlowClient {
         if (closedByClient) return;
         const reason =
           ev.code === 1008 || ev.code === 4001
-            ? 'Unauthorized token — verify your WeatherFlow Personal Access Token'
+            ? UNAUTHORIZED_TOKEN_MESSAGE
             : ev.reason || `WebSocket closed (${ev.code})`;
         onEvent({ type: 'disconnected', reason });
         if (ev.code !== 1008 && ev.code !== 4001) {

@@ -30,7 +30,11 @@ import {
   fetchAndComputeGpsCalibration,
   TopographicCalibrationOutcome,
 } from '../engine/topographic';
-import { weatherFlowClient } from '../services/weatherFlow';
+import {
+  extractReadableErrorMessage,
+  sanitizePersonalAccessToken,
+  weatherFlowClient,
+} from '../services/weatherFlow';
 import {
   getNotificationPermission,
   requestBrowserNotificationPermission,
@@ -83,16 +87,19 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   };
 
   const handleDiscoverStation = async () => {
-    const token = preferences.personalAccessToken.trim();
-    if (!token) {
+    const cleanedToken = sanitizePersonalAccessToken(preferences.personalAccessToken);
+    if (!cleanedToken) {
       setDiscoverError('Enter your WeatherFlow Personal Access Token first.');
       return;
+    }
+    if (cleanedToken !== preferences.personalAccessToken) {
+      onUpdatePreferences((prev) => ({ ...prev, personalAccessToken: cleanedToken }));
     }
     setIsDiscovering(true);
     setDiscoverError(null);
     setDiscoverSuccess(null);
     try {
-      const stations = await weatherFlowClient.discoverStations(token);
+      const stations = await weatherFlowClient.discoverStations(cleanedToken);
       if (stations.length === 0) {
         setDiscoverError('No Tempest stations found for this token.');
         setDiscoveredList([]);
@@ -102,6 +109,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       const chosen = stations[0];
       onUpdatePreferences((prev) => ({
         ...prev,
+        personalAccessToken: cleanedToken,
         stationConnection: chosen,
         siteCalibration: {
           ...prev.siteCalibration,
@@ -111,7 +119,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       }));
       setDiscoverSuccess(`Connected to ${chosen.stationName} (Station ${chosen.stationId}, Device ${chosen.deviceId}).`);
     } catch (err) {
-      setDiscoverError(err instanceof Error ? err.message : 'Station discovery failed.');
+      setDiscoverError(extractReadableErrorMessage(err));
     } finally {
       setIsDiscovering(false);
     }
