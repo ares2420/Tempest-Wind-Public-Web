@@ -19,14 +19,15 @@ import {
   SurfaceHazardRisk,
   ThermalComfortIndex,
   ThermalComfortMode,
+  ValleyColdPoolStage,
 } from './types';
-import {
-  calibrateRainIncrementBase,
-  isColdPoolDrainageDirection,
-} from './calibration';
+import { calibrateRainIncrementBase } from './calibration';
 import { celsiusToFahrenheit, clamp, degreesToCardinal, fahrenheitToCelsius } from './units';
 
 const METERS_TO_FEET = 3.28084;
+const VALLEY_STAGE1_SOLAR_MAX_WM2 = 25.0;
+const VALLEY_STAGE1_CALM_WIND_MIN_MPH = 5.5;
+const VALLEY_STAGE2_SPREAD_MAX_F = 4.0;
 
 export function calculateDewPointF(airTempF: number, relativeHumidityPct: number): number {
   const tempC = fahrenheitToCelsius(airTempF);
@@ -90,16 +91,30 @@ export function calculateThermalComfortIndex(params: {
   relativeHumidityPct: number;
   openTerrainWindMph?: number;
   solarRadiationWm2?: number;
+  isValleyColdPool?: boolean;
+  valleyColdPoolOffsetF?: number;
 }): ThermalComfortIndex {
-  const { airTempF, windSpeedMph, relativeHumidityPct, openTerrainWindMph, solarRadiationWm2 = 0 } =
-    params;
+  const {
+    airTempF,
+    windSpeedMph,
+    relativeHumidityPct,
+    openTerrainWindMph,
+    solarRadiationWm2 = 0,
+    isValleyColdPool = false,
+    valleyColdPoolOffsetF = 0,
+  } = params;
   const effWind = Math.max(0, openTerrainWindMph ?? windSpeedMph);
   const rh = clamp(relativeHumidityPct, 0, 100);
+  const coldPoolDropF =
+    isValleyColdPool && airTempF < 65.0
+      ? clamp(valleyColdPoolOffsetF > 0 ? valleyColdPoolOffsetF : 1.5, 1.0, 3.0)
+      : 0;
 
   // NWS Wind Chill Formula (T <= 50°F and Wind >= 3 mph)
   if (airTempF <= 50.0 && effWind >= 3.0) {
     const vPow = Math.pow(effWind, 0.16);
-    const wc = 35.74 + 0.6215 * airTempF - 35.75 * vPow + 0.4275 * airTempF * vPow;
+    const rawWc = 35.74 + 0.6215 * airTempF - 35.75 * vPow + 0.4275 * airTempF * vPow;
+    const wc = Math.min(airTempF, rawWc) - coldPoolDropF;
     const delta = wc - airTempF;
     const advisory =
       wc <= 0
@@ -114,7 +129,10 @@ export function calculateThermalComfortIndex(params: {
       indexTempF: wc,
       airTempF,
       windSpeedMph: effWind,
-      effectLabel: `${delta >= 0 ? '+' : ''}${delta.toFixed(1)}°F wind chill`,
+      effectLabel:
+        coldPoolDropF > 0
+          ? `${delta.toFixed(1)}°F chill + valley pool`
+          : `${delta >= 0 ? '+' : ''}${delta.toFixed(1)}°F wind chill`,
       advisory,
     };
   }
@@ -151,16 +169,35 @@ export function calculateThermalComfortIndex(params: {
     };
   }
 
-  // Steadman Apparent Temperature with mild solar warming
-  const tempC = fahrenheitToCelsius(airTempF);
-  const vaporPressureHpa = (rh / 100) * 6.105 * Math.exp((17.27 * tempC) / (237.7 + tempC));
-  const windMps = effWind / 2.23693629;
-  const solarBoostC = clamp((solarRadiationWm2 / 1000) * 1.4, 0, 1.8);
-  const apparentC = tempC + 0.33 * vaporPressureHpa - 0.70 * windMps - 4.0 + solarBoostC + 3.2;
-  const feelsLikeF = celsiusToFahrenheit(apparentC);
+  // Cool & Temperate Feels Like:
+  // Never artificially inflate above air temperature in cool conditions (< 65°F) with low/no sun.
+  let feelsLikeF: number;
+  if (airTempF < 65.0) {
+    // Cool-regime perceived temperature: light breeze & nocturnal cold-pool depression,
+    // only allowing modest radiant warming under meaningful direct sunlight (> 150 W/m²).
+    const breezeChillF = effWind >= 1.5 ? clamp(effWind * 0.35, 0, 2.5) : 0;
+    const sunWarmthF =
+      solarRadiationWm2 >= 150 ? clamp(((solarRadiationWm2 - 150) / 700) * 3.0, 0, 3.0) : 0;
+    feelsLikeF = airTempF - breezeChillF - coldPoolDropF + sunWarmthF;
+    if (solarRadiationWm2 < 25) {
+      feelsLikeF = Math.min(airTempF - coldPoolDropF, feelsLikeF);
+    }
+  } else {
+    // Mild-to-warm apparent temperature (65°F–80°F)
+    const tempC = fahrenheitToCelsius(airTempF);
+    const vaporPressureHpa = (rh / 100) * 6.105 * Math.exp((17.27 * tempC) / (237.7 + tempC));
+    const windMps = effWind / 2.23693629;
+    const solarBoostC =
+      solarRadiationWm2 >= 120 ? clamp(((solarRadiationWm2 - 120) / 800) * 1.6, 0, 1.6) : 0;
+    const apparentC = tempC + 0.33 * vaporPressureHpa - 0.70 * windMps - 4.0 + solarBoostC;
+    feelsLikeF = celsiusToFahrenheit(apparentC);
+  }
+
   const delta = feelsLikeF - airTempF;
   const advisory =
-    feelsLikeF < 40
+    feelsLikeF <= 32
+      ? 'Freezing'
+      : feelsLikeF < 42
       ? 'Cold'
       : feelsLikeF < 55
       ? 'Cool'
@@ -168,15 +205,21 @@ export function calculateThermalComfortIndex(params: {
       ? 'Comfortable'
       : 'Warm';
 
+  let effectLabel: string;
+  if (coldPoolDropF > 0) {
+    effectLabel = `${delta.toFixed(1)}°F valley cold pool`;
+  } else if (Math.abs(delta) < 0.4) {
+    effectLabel = 'Matches air temp';
+  } else {
+    effectLabel = `${delta >= 0 ? '+' : ''}${delta.toFixed(1)}°F vs air`;
+  }
+
   return {
     mode: ThermalComfortMode.FEELS_LIKE,
     indexTempF: feelsLikeF,
     airTempF,
     windSpeedMph: effWind,
-    effectLabel:
-      Math.abs(delta) < 0.6
-        ? 'Matches air temp'
-        : `${delta >= 0 ? '+' : ''}${delta.toFixed(1)}°F vs air`,
+    effectLabel,
     advisory,
   };
 }
@@ -271,6 +314,7 @@ export interface ValleyBasinSensitivity {
   fogSpreadThresholdF: number;
   frostAirTempCutoffF: number;
   basinCoolingOffsetF: number;
+  feelsLikeOffsetF: number;
 }
 
 export function computeValleyBasinSensitivity(
@@ -293,28 +337,36 @@ export function computeValleyBasinSensitivity(
       reliefFt: 0,
       reliefMeters: 0,
       depthFactor: 0,
-      effectiveCalmWindMph: vcp.calmWindThresholdMph,
-      effectiveDewPointSpreadF: vcp.dewPointSpreadThresholdF,
+      effectiveCalmWindMph: Math.max(VALLEY_STAGE1_CALM_WIND_MIN_MPH, vcp.calmWindThresholdMph),
+      effectiveDewPointSpreadF: Math.max(VALLEY_STAGE2_SPREAD_MAX_F, vcp.dewPointSpreadThresholdF),
       fogSpreadThresholdF: 2.2,
       frostAirTempCutoffF: 36.0,
       basinCoolingOffsetF: 0,
+      feelsLikeOffsetF: 0,
     };
   }
 
-  // Normalized basin depth factor: ~65ft (20m) -> 0.18, ~300ft (90m) -> 0.55, ~600ft+ (180m+) -> 1.0–1.35
+  // Normalized basin depth factor: ~65ft (20m) -> 0.15, ~300ft (90m) -> 0.50, ~600ft+ (180m+) -> 1.0–1.35
   const depthFactor = clamp((reliefFt - 40) / 520, 0.15, 1.35);
 
-  // Deeper basins hold cold-air drainage even under gentle breezes and wider pre-saturation spreads
-  const effectiveCalmWindMph = clamp(vcp.calmWindThresholdMph + depthFactor * 1.15, 2.0, 8.5);
+  // Stage 1 calm wind threshold is at least 5.5 mph (scaling gently upward for deeper valleys)
+  const effectiveCalmWindMph = clamp(
+    Math.max(VALLEY_STAGE1_CALM_WIND_MIN_MPH, vcp.calmWindThresholdMph) + depthFactor * 0.75,
+    VALLEY_STAGE1_CALM_WIND_MIN_MPH,
+    8.5
+  );
+  // Stage 2 Fog / Frost Saturation trigger is <= 4.0°F (widening gently in very deep hollows)
   const effectiveDewPointSpreadF = clamp(
-    vcp.dewPointSpreadThresholdF + depthFactor * 0.95,
-    2.5,
+    Math.max(VALLEY_STAGE2_SPREAD_MAX_F, vcp.dewPointSpreadThresholdF + depthFactor * 0.5),
+    VALLEY_STAGE2_SPREAD_MAX_F,
     5.0
   );
-  const fogSpreadThresholdF = clamp(2.2 + depthFactor * 1.15, 2.2, 4.0);
+  const fogSpreadThresholdF = effectiveDewPointSpreadF;
   const frostAirTempCutoffF = clamp(36.0 + depthFactor * 2.2, 36.0, 39.2);
-  // Estimated nocturnal valley-floor surface cooling offset (°F below ambient/ridge air)
-  const basinCoolingOffsetF = Math.round(clamp(0.8 + depthFactor * 3.1, 0.8, 4.8) * 10) / 10;
+  // Estimated nocturnal valley-floor surface cooling depression (°F)
+  const basinCoolingOffsetF = Math.round(clamp(1.0 + depthFactor * 2.5, 1.0, 4.2) * 10) / 10;
+  // Microclimate Feels Like cold-pooling offset strictly in -1.0°F to -3.0°F scaled by GPS Δz
+  const feelsLikeOffsetF = Math.round(clamp(1.0 + depthFactor * 1.5, 1.0, 3.0) * 10) / 10;
 
   return {
     enabled: true,
@@ -326,7 +378,50 @@ export function computeValleyBasinSensitivity(
     fogSpreadThresholdF,
     frostAirTempCutoffF,
     basinCoolingOffsetF,
+    feelsLikeOffsetF,
   };
+}
+
+/**
+ * Evaluates the Two-Stage Valley Cold Pool Trigger:
+ * - Stage 1 (Active Valley Cold Pool / Nocturnal Inversion): Valley Cold Pool enabled,
+ *   dry (no active haptic rain), night/twilight (solar < 25 W/m²), and calm wind (<= 5.5 mph)
+ *   — regardless of dew point spread.
+ * - Stage 2 (Valley Fog / Frost Saturation Risk): Stage 1 active AND dew point spread <= 4.0°F.
+ */
+export function evaluateValleyColdPoolStage(params: {
+  siteCalibration: SiteCalibrationConfig;
+  solarRadiationWm2: number;
+  sustainedWindMph: number;
+  dewPointSpreadF: number;
+  isActiveHapticRain: boolean;
+}): { stage: ValleyColdPoolStage; basin: ValleyBasinSensitivity } {
+  const {
+    siteCalibration,
+    solarRadiationWm2,
+    sustainedWindMph,
+    dewPointSpreadF,
+    isActiveHapticRain,
+  } = params;
+  const basin = computeValleyBasinSensitivity(siteCalibration);
+
+  if (!basin.enabled || isActiveHapticRain) {
+    return { stage: ValleyColdPoolStage.INACTIVE, basin };
+  }
+
+  const isStage1 =
+    solarRadiationWm2 < VALLEY_STAGE1_SOLAR_MAX_WM2 &&
+    sustainedWindMph <= basin.effectiveCalmWindMph;
+
+  if (!isStage1) {
+    return { stage: ValleyColdPoolStage.INACTIVE, basin };
+  }
+
+  if (dewPointSpreadF <= basin.effectiveDewPointSpreadF) {
+    return { stage: ValleyColdPoolStage.STAGE_2_SATURATION, basin };
+  }
+
+  return { stage: ValleyColdPoolStage.STAGE_1_INVERSION, basin };
 }
 
 /**
@@ -593,7 +688,6 @@ export function classifyPrecipitationPhase(params: {
     siteCalibration = DEFAULT_SITE_CALIBRATION,
   } = params;
 
-  const basin = computeValleyBasinSensitivity(siteCalibration);
   const spreadF = Math.max(0, airTempF - dewPointF);
   // Espy Lifted Condensation Level (LCL) cloud base altitude in feet
   const cloudBaseFt = Math.round((spreadF / 4.4) * 1000);
@@ -609,11 +703,39 @@ export function classifyPrecipitationPhase(params: {
   // Active haptic rain strictly suppresses "Clear Radiational Cooling" labels
   const isActivePrecip = rainRateInHr >= 0.008 || isHapticPrecipOnsetActive;
 
+  // Evaluate live Two-Stage Valley Cold Pool directly from current telemetry + GPS relief
+  const evaluated = evaluateValleyColdPoolStage({
+    siteCalibration,
+    solarRadiationWm2,
+    sustainedWindMph: rawAvgWindMph,
+    dewPointSpreadF: spreadF,
+    isActiveHapticRain: isActivePrecip,
+  });
+  const basin = evaluated.basin;
+  const valleyColdPoolStage =
+    evaluated.stage !== ValleyColdPoolStage.INACTIVE
+      ? evaluated.stage
+      : isValleyColdPool && !isActivePrecip
+      ? spreadF <= basin.effectiveDewPointSpreadF
+        ? ValleyColdPoolStage.STAGE_2_SATURATION
+        : ValleyColdPoolStage.STAGE_1_INVERSION
+      : ValleyColdPoolStage.INACTIVE;
+
+  const isColdPoolActive = valleyColdPoolStage !== ValleyColdPoolStage.INACTIVE;
+  const isStage2Saturation = valleyColdPoolStage === ValleyColdPoolStage.STAGE_2_SATURATION;
+  const valleyColdPoolBadgeLabel =
+    valleyColdPoolStage === ValleyColdPoolStage.STAGE_2_SATURATION
+      ? 'Valley Cold Pool • Fog / Frost Risk'
+      : valleyColdPoolStage === ValleyColdPoolStage.STAGE_1_INVERSION
+      ? 'Valley Cold Pool'
+      : null;
+
   // Basin-adjusted effective surface temperature during dry calm Valley Cold Pool drainage
-  const activeBasinCoolingF = !isActivePrecip && isValleyColdPool ? basin.basinCoolingOffsetF : 0;
+  const activeBasinCoolingF = isColdPoolActive ? basin.basinCoolingOffsetF : 0;
+  const activeFeelsLikeOffsetF = isColdPoolActive ? basin.feelsLikeOffsetF : 0;
   const effectiveSurfaceTempF = airTempF - activeBasinCoolingF * 0.65;
 
-  // Determine physical cooling regime
+  // Determine physical cooling regime (Stage 1 replaces 'Well-Mixed Boundary Layer' with Active Valley Inversion)
   let coolingRegime: CoolingRegime;
   let coolingRegimeLabel: string;
   if (isActivePrecip) {
@@ -621,13 +743,16 @@ export function classifyPrecipitationPhase(params: {
     coolingRegime = CoolingRegime.SATURATED_EVAPORATIVE;
     coolingRegimeLabel =
       deltaTF >= 2.0 ? 'Evaporative Precip Cooling' : 'Saturated / Evaporative Cooling';
-  } else if (isValleyColdPool) {
+  } else if (isStage2Saturation) {
     coolingRegime = CoolingRegime.VALLEY_COLD_POOL;
-    coolingRegimeLabel = `Valley Cold-Pool Drainage (Δz ${Math.round(basin.reliefFt)} ft)`;
+    coolingRegimeLabel = 'Valley Cold Pool • Fog / Frost Risk';
+  } else if (isColdPoolActive) {
+    coolingRegime = CoolingRegime.VALLEY_COLD_POOL;
+    coolingRegimeLabel = 'Active Valley Inversion';
   } else if (isColdAirAdvection) {
     coolingRegime = CoolingRegime.COLD_AIR_ADVECTION;
     coolingRegimeLabel = 'Post-Frontal Cold Advection';
-  } else if (solarRadiationWm2 < 60 && rawAvgWindMph <= 5.0 && spreadF <= 4.5) {
+  } else if (solarRadiationWm2 < 25 && rawAvgWindMph <= 5.5 && spreadF <= 4.5) {
     coolingRegime = CoolingRegime.RADIATIONAL_COOLING;
     coolingRegimeLabel = 'Clear Radiational Cooling';
   } else {
@@ -635,24 +760,25 @@ export function classifyPrecipitationPhase(params: {
     coolingRegimeLabel = 'Well-Mixed Boundary Layer';
   }
 
-  // Ground Fog / Radiation Fog sensitivity (scaled by GPS basin depth Δz when dry & calm)
+  // Ground Fog / Radiation Fog sensitivity (escalated in Stage 2 saturation <= 4.0°F)
   const fogRisk =
     !isActivePrecip &&
-    rawAvgWindMph <= (basin.enabled ? basin.effectiveCalmWindMph + 1.5 : 5.5) &&
-    solarRadiationWm2 < 120 &&
-    (spreadF <= basin.fogSpreadThresholdF || cloudBaseFt < 650);
+    (isStage2Saturation ||
+      (rawAvgWindMph <= 5.5 &&
+        solarRadiationWm2 < 120 &&
+        (spreadF <= basin.fogSpreadThresholdF || cloudBaseFt < 650)));
 
   // Surface Hazard (Black Ice / Frost) scaled proportionally by Valley Cold Pool depth
   let surfaceHazard = SurfaceHazardRisk.NONE;
   const wetGround = rainAccum12HrIn >= 0.02 || isActivePrecip;
-  if (wetGround && (airTempF <= 33.0 || (isValleyColdPool && effectiveSurfaceTempF <= 31.8))) {
+  if (wetGround && (airTempF <= 33.0 || (isColdPoolActive && effectiveSurfaceTempF <= 31.8))) {
     surfaceHazard = SurfaceHazardRisk.BLACK_ICE;
   } else if (
     !isActivePrecip &&
     solarRadiationWm2 < 80 &&
-    rawAvgWindMph <= (basin.enabled ? basin.effectiveCalmWindMph + 1.0 : 6.0) &&
-    spreadF <= (basin.enabled ? basin.effectiveDewPointSpreadF + 0.8 : 4.5) &&
-    dewPointF <= 34.5 &&
+    rawAvgWindMph <= (basin.enabled ? basin.effectiveCalmWindMph + 0.5 : 5.5) &&
+    spreadF <= (basin.enabled ? basin.effectiveDewPointSpreadF + 0.5 : 4.5) &&
+    dewPointF <= 35.0 &&
     (airTempF <= basin.frostAirTempCutoffF || effectiveSurfaceTempF <= 33.5)
   ) {
     surfaceHazard = SurfaceHazardRisk.FROST;
@@ -661,7 +787,7 @@ export function classifyPrecipitationPhase(params: {
   // Effective thermal profile incorporating Valley Cold Pool offset for freezing/wintry phase risk
   const coldPoolTrappingActive =
     basin.enabled &&
-    (isValleyColdPool || (airTempF <= 33.5 && rawAvgWindMph <= basin.effectiveCalmWindMph));
+    (isColdPoolActive || (airTempF <= 33.5 && rawAvgWindMph <= basin.effectiveCalmWindMph));
   const phaseAirTempF = coldPoolTrappingActive
     ? airTempF - basin.basinCoolingOffsetF * 0.35
     : airTempF;
@@ -725,13 +851,17 @@ export function classifyPrecipitationPhase(params: {
       sentences.push(
         `Active haptic rain (${rainRateInHr.toFixed(2)} in/hr) places the surface in saturated / evaporative cooling mode (clear-sky radiational cooling suppressed).`
       );
-    } else if (isValleyColdPool) {
+    } else if (isStage2Saturation) {
       sentences.push(
-        `Valley Cold Pool ACTIVE (GPS Δz +${Math.round(basin.reliefFt)} ft / +${Math.round(basin.reliefMeters)} m): calm drainage allows up to -${basin.basinCoolingOffsetF.toFixed(1)}°F additional valley-floor cooling${fogRisk ? ' with ground fog risk' : ''}.`
+        `Stage 2 Valley Cold Pool • Fog / Frost Risk ACTIVE (GPS Δz +${Math.round(basin.reliefFt)} ft, spread ${spreadF.toFixed(1)}°F ≤ ${basin.effectiveDewPointSpreadF.toFixed(1)}°F): calm nocturnal drainage is driving -${activeFeelsLikeOffsetF.toFixed(1)}°F surface cold pooling with ground fog & frost potential.`
+      );
+    } else if (isColdPoolActive) {
+      sentences.push(
+        `Stage 1 Active Valley Inversion (GPS Δz +${Math.round(basin.reliefFt)} ft / +${Math.round(basin.reliefMeters)} m): calm night winds (${rawAvgWindMph.toFixed(1)} mph) are pooling dense cold air in the basin (-${activeFeelsLikeOffsetF.toFixed(1)}°F microclimate offset). Escalates to Fog/Frost Risk if spread drops ≤ ${basin.effectiveDewPointSpreadF.toFixed(1)}°F.`
       );
     } else if (basin.enabled) {
       sentences.push(
-        `Valley Cold Pool armed (GPS Δz +${Math.round(basin.reliefFt)} ft relief, triggers calm ≤ ${basin.effectiveCalmWindMph.toFixed(1)} mph & spread ≤ ${basin.effectiveDewPointSpreadF.toFixed(1)}°F) — currently well-mixed.`
+        `Valley Cold Pool armed (GPS Δz +${Math.round(basin.reliefFt)} ft relief) — activates automatically after dusk (< 25 W/m²) when winds drop ≤ ${basin.effectiveCalmWindMph.toFixed(1)} mph.`
       );
     } else if (fogRisk) {
       sentences.push(
@@ -766,9 +896,13 @@ export function classifyPrecipitationPhase(params: {
       surfaceHazard === SurfaceHazardRisk.BLACK_ICE
         ? `Sub-freezing surface (${airTempF.toFixed(1)}°F) over recent moisture (${rainAccum12HrIn.toFixed(2)} in / 12h)`
         : surfaceHazard === SurfaceHazardRisk.FROST
-        ? isValleyColdPool
-          ? `Valley Cold-Pool drainage (Δz ${Math.round(basin.reliefFt)} ft · T ${airTempF.toFixed(1)}°F, Td ${dewPointF.toFixed(1)}°F) favors surface frost${fogRisk ? ' & fog' : ''}`
+        ? isColdPoolActive
+          ? `Valley Cold Pool • Fog / Frost Risk (Δz ${Math.round(basin.reliefFt)} ft · T ${airTempF.toFixed(1)}°F, Td ${dewPointF.toFixed(1)}°F)`
           : `Clear radiational cooling (T ${airTempF.toFixed(1)}°F, Td ${dewPointF.toFixed(1)}°F) supports surface frost`
+        : isStage2Saturation
+        ? `Valley Cold Pool • Fog / Frost Risk (Δz ${Math.round(basin.reliefFt)} ft · Spread ${spreadF.toFixed(1)}°F)`
+        : isColdPoolActive
+        ? `Active Valley Inversion (Δz ${Math.round(basin.reliefFt)} ft · Calm ${rawAvgWindMph.toFixed(1)} mph · Spread ${spreadF.toFixed(1)}°F)`
         : fogRisk
         ? `${coolingRegimeLabel} · Spread ${spreadF.toFixed(1)}°F supports ground fog`
         : pressureDelta3HrInHg <= -0.06
@@ -784,10 +918,13 @@ export function classifyPrecipitationPhase(params: {
       isFreezingPotential,
       coolingRegime,
       coolingRegimeLabel,
+      valleyColdPoolStage,
+      valleyColdPoolBadgeLabel,
       dewPointSpreadF: spreadF,
       fogRisk,
       basinReliefFt: basin.reliefFt,
       basinCoolingOffsetF: activeBasinCoolingF,
+      valleyFeelsLikeOffsetF: activeFeelsLikeOffsetF,
       cloudBaseStatus,
       cloudBaseFt,
       surfaceHazard,
@@ -803,10 +940,13 @@ export function classifyPrecipitationPhase(params: {
     isFreezingPotential,
     coolingRegime,
     coolingRegimeLabel,
+    valleyColdPoolStage: ValleyColdPoolStage.INACTIVE,
+    valleyColdPoolBadgeLabel: null,
     dewPointSpreadF: spreadF,
     fogRisk: false,
     basinReliefFt: basin.reliefFt,
     basinCoolingOffsetF: 0,
+    valleyFeelsLikeOffsetF: 0,
     cloudBaseStatus,
     cloudBaseFt,
     transitionForecast,
@@ -1062,17 +1202,21 @@ export function buildStormSummary(params: {
     pressureDelta3HrInHg,
   });
 
-  // Proportional Valley Cold Pool detection scaled by GPS-measured valley-to-ridge Δz
-  // Strictly suppressed for radiational cooling when active haptic rain is occurring
-  const basin = computeValleyBasinSensitivity(siteCalibration);
-  const isValleyColdPool =
-    basin.enabled &&
-    !isActiveHapticRain &&
-    latest != null &&
-    latest.avgMph <= basin.effectiveCalmWindMph &&
-    currentSpread <= basin.effectiveDewPointSpreadF &&
-    (latest.solarRadiationWm2 ?? 0) < 60 &&
-    isColdPoolDrainageDirection(siteCalibration, latest.directionDeg);
+  // Two-Stage Valley Cold Pool evaluation (Stage 1: night/twilight <25 W/m² & calm <=5.5 mph regardless of spread;
+  // Stage 2: Stage 1 + spread <= 4.0°F; strictly suppressed during active haptic rain)
+  const coldPoolEval =
+    latest != null
+      ? evaluateValleyColdPoolStage({
+          siteCalibration,
+          solarRadiationWm2: latest.solarRadiationWm2 ?? 0,
+          sustainedWindMph: latest.avgMph,
+          dewPointSpreadF: currentSpread,
+          isActiveHapticRain,
+        })
+      : { stage: ValleyColdPoolStage.INACTIVE, basin: computeValleyBasinSensitivity(siteCalibration) };
+
+  const valleyColdPoolStage = coldPoolEval.stage;
+  const isValleyColdPool = valleyColdPoolStage !== ValleyColdPoolStage.INACTIVE;
 
   // Cold Air Advection detection (falling temp + brisk wind + rising pressure OR active post-frontal drop)
   const isColdAirAdvection =
@@ -1098,7 +1242,9 @@ export function buildStormSummary(params: {
     isActiveHapticRain,
     isDewPointSpreadNarrowing,
     isValleyColdPool,
-    valleyBasinCoolingOffsetF: isValleyColdPool ? basin.basinCoolingOffsetF : 0,
+    valleyColdPoolStage,
+    valleyBasinCoolingOffsetF: isValleyColdPool ? coldPoolEval.basin.basinCoolingOffsetF : 0,
+    valleyFeelsLikeOffsetF: isValleyColdPool ? coldPoolEval.basin.feelsLikeOffsetF : 0,
     isColdAirAdvection,
     frontalBoundary,
     hasConfirmedLightning: totalStrikes > 0 && closestStrikeMi !== null,

@@ -131,6 +131,12 @@ export enum CoolingRegime {
   COLD_AIR_ADVECTION = 'COLD_AIR_ADVECTION',
 }
 
+export enum ValleyColdPoolStage {
+  INACTIVE = 'INACTIVE',
+  STAGE_1_INVERSION = 'STAGE_1_INVERSION',
+  STAGE_2_SATURATION = 'STAGE_2_SATURATION',
+}
+
 export interface FrontalBoundaryAnalysis {
   regime: FrontalRegime;
   label: string;
@@ -340,7 +346,9 @@ export interface StormTelemetrySummary {
   isActiveHapticRain: boolean;
   isDewPointSpreadNarrowing: boolean;
   isValleyColdPool: boolean;
+  valleyColdPoolStage: ValleyColdPoolStage;
   valleyBasinCoolingOffsetF: number;
+  valleyFeelsLikeOffsetF: number;
   isColdAirAdvection: boolean;
   frontalBoundary: FrontalBoundaryAnalysis;
   hasConfirmedLightning: boolean;
@@ -373,10 +381,13 @@ export interface PrecipitationPhaseAnalysis {
   isFreezingPotential: boolean;
   coolingRegime: CoolingRegime;
   coolingRegimeLabel: string;
+  valleyColdPoolStage: ValleyColdPoolStage;
+  valleyColdPoolBadgeLabel: string | null;
   dewPointSpreadF: number;
   fogRisk: boolean;
   basinReliefFt: number;
   basinCoolingOffsetF: number;
+  valleyFeelsLikeOffsetF: number;
   cloudBaseStatus: string;
   cloudBaseFt: number | null;
   surfaceHazard: SurfaceHazardRisk;
@@ -508,7 +519,9 @@ export const EMPTY_STORM_SUMMARY: StormTelemetrySummary = {
   isActiveHapticRain: false,
   isDewPointSpreadNarrowing: false,
   isValleyColdPool: false,
+  valleyColdPoolStage: ValleyColdPoolStage.INACTIVE,
   valleyBasinCoolingOffsetF: 0,
+  valleyFeelsLikeOffsetF: 0,
   isColdAirAdvection: false,
   frontalBoundary: EMPTY_FRONTAL_BOUNDARY,
   hasConfirmedLightning: false,

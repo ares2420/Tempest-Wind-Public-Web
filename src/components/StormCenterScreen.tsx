@@ -18,6 +18,7 @@ import {
   StormTelemetrySummary,
   SurfaceHazardRisk,
   TempestPreferences,
+  ValleyColdPoolStage,
   WindRoseMetric,
   WindTelemetry,
 } from '../engine/types';
@@ -235,7 +236,7 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
       phaseAnalysis.isWintryPotential ||
       phaseAnalysis.surfaceHazard !== SurfaceHazardRisk.NONE ||
       phaseAnalysis.fogRisk ||
-      stormSummary.isValleyColdPool);
+      phaseAnalysis.valleyColdPoolStage !== ValleyColdPoolStage.INACTIVE);
 
   const frontal = stormSummary.frontalBoundary;
   const frontalBadgeClass =
@@ -443,11 +444,24 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {isLive && phaseAnalysis.fogRisk && (
-              <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold border bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/35 whitespace-nowrap">
-                Ground Fog Risk
+            {isLive && phaseAnalysis.valleyColdPoolBadgeLabel && (
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold border whitespace-nowrap ${
+                  phaseAnalysis.valleyColdPoolStage === ValleyColdPoolStage.STAGE_2_SATURATION
+                    ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/35'
+                    : 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/35'
+                }`}
+              >
+                {phaseAnalysis.valleyColdPoolBadgeLabel}
               </span>
             )}
+            {isLive &&
+              phaseAnalysis.fogRisk &&
+              phaseAnalysis.valleyColdPoolStage !== ValleyColdPoolStage.STAGE_2_SATURATION && (
+                <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold border bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/35 whitespace-nowrap">
+                  Ground Fog Risk
+                </span>
+              )}
             <span
               className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${cloudBasePill.toneClass}`}
             >

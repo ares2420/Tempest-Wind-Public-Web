@@ -8,6 +8,7 @@ import {
   StormConditionLevel,
   StormTelemetrySummary,
   SurfaceHazardRisk,
+  ValleyColdPoolStage,
   WindTelemetry,
   WindUnit,
 } from '../engine/types';
@@ -120,9 +121,13 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
     }
     if (phaseAnalysis.surfaceHazard === SurfaceHazardRisk.FROST) {
       reasons.push(
-        summary.isValleyColdPool
-          ? `Valley Cold-Pool Frost Advisory (Δz ${Math.round(phaseAnalysis.basinReliefFt)} ft)`
+        phaseAnalysis.valleyColdPoolStage !== ValleyColdPoolStage.INACTIVE
+          ? `Valley Cold Pool • Fog / Frost Risk (Δz ${Math.round(phaseAnalysis.basinReliefFt)} ft)`
           : 'Radiational Frost Advisory'
+      );
+    } else if (phaseAnalysis.valleyColdPoolStage === ValleyColdPoolStage.STAGE_2_SATURATION) {
+      reasons.push(
+        `Valley Cold Pool • Fog / Frost Risk (Spread ${phaseAnalysis.dewPointSpreadF.toFixed(1)}°F)`
       );
     } else if (phaseAnalysis.fogRisk) {
       reasons.push(`Ground Fog Advisory (Spread ${phaseAnalysis.dewPointSpreadF.toFixed(1)}°F)`);
@@ -130,6 +135,8 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
     headline =
       frontal.regime === FrontalRegime.ACTIVE_STORM_FRONT
         ? 'Active Storm Front Watch'
+        : phaseAnalysis.valleyColdPoolStage === ValleyColdPoolStage.STAGE_2_SATURATION
+        ? 'Valley Cold Pool • Fog / Frost Watch'
         : 'Weather Watch Active';
     detail = reasons.join(' · ') || phaseAnalysis.rationale;
   }
@@ -179,11 +186,22 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
         <div className="flex items-start gap-3 min-w-0">
           <Icon className={`w-5 h-5 mt-0.5 shrink-0 ${iconColor}`} />
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="text-sm font-semibold tracking-tight">{headline}</span>
               {isConfigured && (
                 <span className="text-xs font-mono-tabular opacity-80">
                   · {summary.interval} window
+                </span>
+              )}
+              {isConfigured && telemetry.isVerifiedLive && phaseAnalysis.valleyColdPoolBadgeLabel && (
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold border whitespace-nowrap ${
+                    phaseAnalysis.valleyColdPoolStage === ValleyColdPoolStage.STAGE_2_SATURATION
+                      ? 'bg-amber-500/15 text-amber-800 dark:text-amber-200 border-amber-500/40'
+                      : 'bg-sky-500/15 text-sky-800 dark:text-sky-200 border-sky-500/40'
+                  }`}
+                >
+                  {phaseAnalysis.valleyColdPoolBadgeLabel}
                 </span>
               )}
             </div>

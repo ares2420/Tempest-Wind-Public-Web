@@ -12,6 +12,7 @@ import {
   StormObservation,
   StreamStatus,
   TempestPreferences,
+  ValleyColdPoolStage,
   WindSample,
   WindTelemetry,
   WindUnit,
@@ -28,6 +29,7 @@ import {
   calculateThermalComfortIndex,
   calculateWetBulbTempF,
   computeWindDistribution,
+  evaluateValleyColdPoolStage,
 } from './engine/meteorology';
 import { beaufortDescriptionForMph, formatWindValue, windUnitLabel } from './engine/units';
 import {
@@ -253,12 +255,22 @@ export default function App() {
               true
             ).estSustainedMph;
 
+            const vcpEval = evaluateValleyColdPoolStage({
+              siteCalibration: p.siteCalibration,
+              solarRadiationWm2: solarWm2,
+              sustainedWindMph: latestObs.avgMph,
+              dewPointSpreadF: Math.max(0, airTempF - dewPointF),
+              isActiveHapticRain: latestObs.rainRateInHr >= 0.008,
+            });
+
             const feelsLikeF = calculateThermalComfortIndex({
               airTempF,
               windSpeedMph: latestObs.avgMph,
               relativeHumidityPct: humidityPct,
               openTerrainWindMph: estOpen,
               solarRadiationWm2: solarWm2,
+              isValleyColdPool: vcpEval.stage !== ValleyColdPoolStage.INACTIVE,
+              valleyColdPoolOffsetF: vcpEval.basin.feelsLikeOffsetF,
             }).indexTempF;
 
             // Compute 3-hour barometric trend strictly from raw obs_st[6]
@@ -396,12 +408,21 @@ export default function App() {
             p.siteCalibration,
             true
           ).estSustainedMph;
+          const vcpEval = evaluateValleyColdPoolStage({
+            siteCalibration: p.siteCalibration,
+            solarRadiationWm2: event.solarRadiationWm2,
+            sustainedWindMph: event.windAvgMph,
+            dewPointSpreadF: Math.max(0, event.airTempF - dewPointF),
+            isActiveHapticRain: event.rainIntervalIn * 60 >= 0.008,
+          });
           const feelsLikeF = calculateThermalComfortIndex({
             airTempF: event.airTempF,
             windSpeedMph: event.windAvgMph,
             relativeHumidityPct: event.humidityPct,
             openTerrainWindMph: estOpen,
             solarRadiationWm2: event.solarRadiationWm2,
+            isValleyColdPool: vcpEval.stage !== ValleyColdPoolStage.INACTIVE,
+            valleyColdPoolOffsetF: vcpEval.basin.feelsLikeOffsetF,
           }).indexTempF;
 
           setTelemetry((prev) => ({

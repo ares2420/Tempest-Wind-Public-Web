@@ -25,6 +25,7 @@ import {
   SurfaceHazardRisk,
   TempestPreferences,
   ThermalComfortMode,
+  ValleyColdPoolStage,
   WindRoseMetric,
   WindSample,
   WindTelemetry,
@@ -254,6 +255,9 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     [telemetry.windAvg1mMph, telemetry.windGustMph, activeWindDirDeg, openTerrainTrim, siteCalibration]
   );
 
+  const isValleyColdPoolActive =
+    phaseAnalysis.valleyColdPoolStage !== ValleyColdPoolStage.INACTIVE;
+
   const thermalIndex = useMemo(
     () =>
       calculateThermalComfortIndex({
@@ -262,8 +266,18 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         relativeHumidityPct: telemetry.relativeHumidityPct,
         openTerrainWindMph: estOpenSustainedMph,
         solarRadiationWm2: telemetry.solarRadiationWm2,
+        isValleyColdPool: isValleyColdPoolActive,
+        valleyColdPoolOffsetF: phaseAnalysis.valleyFeelsLikeOffsetF,
       }),
-    [telemetry, estOpenSustainedMph]
+    [
+      telemetry.airTempF,
+      telemetry.windAvg1mMph,
+      telemetry.relativeHumidityPct,
+      telemetry.solarRadiationWm2,
+      estOpenSustainedMph,
+      isValleyColdPoolActive,
+      phaseAnalysis.valleyFeelsLikeOffsetF,
+    ]
   );
 
   const airDensityKgM3 = useMemo(
@@ -316,8 +330,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       ? 'Active Storm Front'
       : stormSummary.frontalBoundary.regime === FrontalRegime.QUIET_FRONTAL_SHIFT
       ? 'Quiet Frontal Shift'
-      : stormSummary.isValleyColdPool
-      ? `Valley Cold Pool (-${phaseAnalysis.basinCoolingOffsetF.toFixed(1)}°F)`
+      : isValleyColdPoolActive
+      ? null
       : stormSummary.isColdAirAdvection
       ? 'Cold Air Advection'
       : phaseAnalysis.fogRisk
@@ -577,6 +591,17 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium">
+                {isLiveData && phaseAnalysis.valleyColdPoolBadgeLabel && (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold border whitespace-nowrap ${
+                      phaseAnalysis.valleyColdPoolStage === ValleyColdPoolStage.STAGE_2_SATURATION
+                        ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/35'
+                        : 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/35'
+                    }`}
+                  >
+                    {phaseAnalysis.valleyColdPoolBadgeLabel}
+                  </span>
+                )}
                 {phaseAnalysis.surfaceHazard !== SurfaceHazardRisk.NONE && (
                   <span
                     className={
