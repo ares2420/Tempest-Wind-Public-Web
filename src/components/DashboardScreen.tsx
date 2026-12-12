@@ -150,7 +150,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   } = preferences;
 
   const isConfigured = Boolean(
-    preferences.personalAccessToken.trim() && stationConnection.stationId && stationConnection.deviceId
+    preferences.personalAccessToken.trim() && stationConnection.deviceId
   );
   const isLiveData = telemetry.isVerifiedLive || liveTick.lastUpdatedMs > 0;
 

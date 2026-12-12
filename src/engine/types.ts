@@ -460,7 +460,7 @@ export const DEFAULT_PREFERENCES: TempestPreferences = {
   rainCalibrationTrim: 1.0,
   alertsEnabled: true,
   browserNotificationsEnabled: false,
-  gustThresholdMph: 25.0,
+  gustThresholdMph: 15.0,
   lightningAlertDistanceMi: 15.0,
   compassArrowColor: '#38BDF8',
   siteCalibration: { ...DEFAULT_SITE_CALIBRATION },

@@ -226,7 +226,7 @@ export function extractReadableErrorMessage(err: unknown, httpStatus?: number): 
  * Converts raw hardware station pressure (obs[6], mb) to US Imperial inHg (mb × 0.02953),
  * applying standard WMO hypsometric sea-level reduction when station elevation is known.
  */
-function rawStationPressureMbToInHg(
+export function rawStationPressureMbToInHg(
   stationPressureMb: number,
   elevationMeters: number | null,
   airTempC: number | null
@@ -248,6 +248,35 @@ function rawStationPressureMbToInHg(
     }
   }
   return mbToInHg(stationPressureMb);
+}
+
+/**
+ * Converts a sorted array of 24h StormObservations into History & Trends raw + chart buckets
+ * so History & Trends is populated immediately from the initial 24h REST backfill.
+ */
+export function stormObservationsToHistoryResult(
+  observations: StormObservation[]
+): DeviceHistoryResult {
+  const rawPoints: HistoryPoint[] = observations.map((o) => ({
+    timestampMs: o.timestampMs,
+    avgMph: o.avgMph,
+    lullMph: o.lullMph,
+    gustMph: o.gustMph,
+    directionDeg: o.directionDeg,
+    rawRainIn: o.rainIntervalIn,
+    calibratedRainBaseIn: calibrateRainIncrementBase(o.rainIntervalIn, o.rainRateInHr),
+    pressureInHg: o.pressureInHg > 15 ? o.pressureInHg : null,
+    dewPointF: o.dewPointF,
+    airTempF: o.airTempF,
+    relativeHumidityPct: o.relativeHumidityPct,
+    stationPressureMb: o.stationPressureMb,
+    solarRadiationWm2: o.solarRadiationWm2,
+  }));
+
+  return {
+    chartPoints: aggregateHistoryPoints(rawPoints, 24),
+    rawPoints,
+  };
 }
 
 class WeatherFlowClient {
@@ -634,7 +663,11 @@ class WeatherFlowClient {
       });
     }
 
-    return results.sort((a, b) => a.timestampMs - b.timestampMs);
+    const deduped = new Map<number, StormObservation>();
+    for (const obs of results) {
+      deduped.set(obs.timestampMs, obs);
+    }
+    return Array.from(deduped.values()).sort((a, b) => a.timestampMs - b.timestampMs);
   }
 
   public parseSocketMessage(rawJson: string): WeatherFlowSocketEvent | null {

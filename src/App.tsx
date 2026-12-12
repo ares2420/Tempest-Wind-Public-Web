@@ -35,8 +35,11 @@ import {
 } from './engine/meteorology';
 import { beaufortDescriptionForMph, formatWindValue, windUnitLabel } from './engine/units';
 import {
+  aggregateHistoryPoints,
   extractReadableErrorMessage,
+  rawStationPressureMbToInHg,
   sanitizePersonalAccessToken,
+  stormObservationsToHistoryResult,
   weatherFlowClient,
   WeatherFlowSocketEvent,
 } from './services/weatherFlow';
@@ -96,6 +99,8 @@ export default function App() {
   const alertCooldownRef = useRef<Record<string, number>>({});
   const prefsRef = useRef(preferences);
   prefsRef.current = preferences;
+  const historyRangeRef = useRef(historyRange);
+  historyRangeRef.current = historyRange;
 
   // Sync dark/light class on <html> and persist preferences to localStorage
   useEffect(() => {
@@ -172,13 +177,123 @@ export default function App() {
   const token = sanitizePersonalAccessToken(preferences.personalAccessToken);
   const stationId = preferences.stationConnection.stationId;
   const deviceId = preferences.stationConnection.deviceId;
-  const elevationMeters = preferences.stationConnection.elevationMeters;
-  const isConfigured = Boolean(token && stationId && deviceId);
+  const elevationMeters =
+    preferences.stationConnection.elevationMeters ??
+    preferences.siteCalibration.stationElevationMeters ??
+    null;
+  const isConfigured = Boolean(token && deviceId);
 
   // Keep raw barometer sea-level reduction synchronized with discovered station elevation
+  const prevElevationRef = useRef<number | null>(elevationMeters);
   useEffect(() => {
     weatherFlowClient.setStationElevationMeters(elevationMeters);
+    if (elevationMeters !== prevElevationRef.current) {
+      prevElevationRef.current = elevationMeters;
+      const toC = (f: number | null) => (f != null ? (f - 32) * (5 / 9) : null);
+
+      setObservations24h((prev) =>
+        prev.length > 0
+          ? prev.map((o) => ({
+              ...o,
+              pressureInHg: rawStationPressureMbToInHg(
+                o.stationPressureMb,
+                elevationMeters,
+                toC(o.airTempF)
+              ),
+            }))
+          : prev
+      );
+
+      setHistoryRawPoints((prev) => {
+        if (prev.length === 0) return prev;
+        const updatedRaw = prev.map((pt) =>
+          pt.stationPressureMb != null
+            ? {
+                ...pt,
+                pressureInHg: rawStationPressureMbToInHg(
+                  pt.stationPressureMb,
+                  elevationMeters,
+                  toC(pt.airTempF ?? null)
+                ),
+              }
+            : pt
+        );
+        const spanHours =
+          updatedRaw.length >= 2
+            ? Math.max(
+                1,
+                (updatedRaw[updatedRaw.length - 1].timestampMs - updatedRaw[0].timestampMs) /
+                  3600_000
+              )
+            : 24;
+        const targetBuckets =
+          spanHours <= 36 ? 24 : spanHours <= 7 * 24 ? 28 : spanHours <= 31 * 24 ? 36 : 48;
+        setHistoryChartPoints(aggregateHistoryPoints(updatedRaw, targetBuckets));
+        return updatedRaw;
+      });
+
+      setTelemetry((prev) =>
+        prev.isVerifiedLive && prev.stationPressureMb >= 700
+          ? {
+              ...prev,
+              pressureInHg: rawStationPressureMbToInHg(
+                prev.stationPressureMb,
+                elevationMeters,
+                (prev.airTempF - 32) * (5 / 9)
+              ),
+            }
+          : prev
+      );
+    }
   }, [elevationMeters]);
+
+  // If a connected station has missing elevation metadata (e.g., from an older localStorage session),
+  // resolve its real elevation from the user's own WeatherFlow /stations metadata for accurate sea-level pressure.
+  const elevationLookupAttemptedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isConfigured || !deviceId || elevationMeters != null) return;
+    const lookupKey = `${token.slice(0, 8)}_${deviceId}`;
+    if (elevationLookupAttemptedRef.current === lookupKey) return;
+    elevationLookupAttemptedRef.current = lookupKey;
+
+    let cancelled = false;
+    weatherFlowClient
+      .discoverStations(token)
+      .then((stations) => {
+        if (cancelled || stations.length === 0) return;
+        const match =
+          stations.find((s) => s.deviceId === deviceId) ??
+          (stationId != null ? stations.find((s) => s.stationId === stationId) : undefined) ??
+          stations[0];
+        if (!match || match.elevationMeters == null) return;
+
+        updatePreferences((prev) => ({
+          ...prev,
+          stationConnection: {
+            ...prev.stationConnection,
+            stationId: prev.stationConnection.stationId ?? match.stationId,
+            stationName: prev.stationConnection.stationName || match.stationName,
+            latitudeDeg: prev.stationConnection.latitudeDeg ?? match.latitudeDeg,
+            longitudeDeg: prev.stationConnection.longitudeDeg ?? match.longitudeDeg,
+            elevationMeters: prev.stationConnection.elevationMeters ?? match.elevationMeters,
+            sensorAglMeters: prev.stationConnection.sensorAglMeters ?? match.sensorAglMeters,
+            timezoneId: prev.stationConnection.timezoneId || match.timezoneId,
+          },
+          siteCalibration: {
+            ...prev.siteCalibration,
+            stationElevationMeters:
+              prev.siteCalibration.stationElevationMeters ?? match.elevationMeters,
+          },
+        }));
+      })
+      .catch(() => {
+        // Non-fatal; station pressure remains usable even if metadata call fails
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isConfigured, token, deviceId, stationId, elevationMeters, updatePreferences]);
 
   // Immediately rotate cached/live wind directions when user adjusts True North Offset in Settings
   const prevTrueNorthOffsetRef = useRef(preferences.siteCalibration.trueNorthOffsetDeg);
@@ -203,28 +318,28 @@ export default function App() {
     );
   }, [preferences.siteCalibration.trueNorthOffsetDeg]);
 
-  // Hydrate initial 24h raw device obs_st observations + connect live WebSocket (zero NearCast / station endpoints)
-  useEffect(() => {
-    if (!isConfigured || !stationId || !deviceId) {
-      setStreamStatus({ kind: 'unconfigured' });
-      weatherFlowClient.resetStationCalibration();
-      return;
-    }
+  // Reusable full 24h raw device obs_st REST backfill (called on page load, browser refresh,
+  // station connect, periodic sync, and Storm Center rolling timeframe switches)
+  const hydrateDevice24h = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!isConfigured || !deviceId) return;
+      if (!options?.silent) {
+        setIsStormLoading(true);
+      }
 
-    let cancelled = false;
-    setStreamStatus({ kind: 'connecting' });
-    setIsStormLoading(true);
-
-    const hydrateDevice24h = async () => {
       try {
+        const p = prefsRef.current;
+        const resolvedElev =
+          p.stationConnection.elevationMeters ?? p.siteCalibration.stationElevationMeters ?? null;
         const obs24 = await weatherFlowClient.fetchStormWindowObservations({
           token,
           hours: 24,
           deviceId,
-          elevationMeters: prefsRef.current.stationConnection.elevationMeters,
-          siteCalibration: prefsRef.current.siteCalibration,
+          elevationMeters: resolvedElev,
+          siteCalibration: p.siteCalibration,
         });
-        if (!cancelled) {
+
+        if (obs24.length > 0) {
           setObservations24h(obs24);
           setRecentSamples(
             obs24.slice(-24).map((o) => ({
@@ -236,9 +351,16 @@ export default function App() {
             }))
           );
 
+          // Immediately populate 24h History & Trends charts from the REST backfill on load/refresh
+          if (historyRangeRef.current === HistoryRange.HOURS_24) {
+            const hist24 = stormObservationsToHistoryResult(obs24);
+            setHistoryChartPoints(hist24.chartPoints);
+            setHistoryRawPoints(hist24.rawPoints);
+            setHistoryError(null);
+          }
+
           const latestObs = obs24[obs24.length - 1];
           if (latestObs) {
-            const p = prefsRef.current;
             const airTempF = latestObs.airTempF ?? 65.0;
             const humidityPct = latestObs.relativeHumidityPct ?? 50;
             const dewPointF = latestObs.dewPointF ?? calculateDewPointF(airTempF, humidityPct);
@@ -284,7 +406,9 @@ export default function App() {
 
             // Compute 3-hour barometric trend strictly from raw obs_st[6]
             const threeHrCutoff = latestObs.timestampMs - 3 * 3600_000;
-            const ref3h = obs24.find((o) => o.timestampMs >= threeHrCutoff - 15 * 60_000 && o.pressureInHg > 20);
+            const ref3h = obs24.find(
+              (o) => o.timestampMs >= threeHrCutoff - 15 * 60_000 && o.pressureInHg > 15
+            );
             const pDelta = ref3h ? latestObs.pressureInHg - ref3h.pressureInHg : 0;
             const pressureTrend = pDelta <= -0.04 ? 'falling' : pDelta >= 0.04 ? 'rising' : 'steady';
 
@@ -329,19 +453,34 @@ export default function App() {
           }
         }
       } catch (err) {
-        if (!cancelled) {
+        if (!options?.silent) {
           setStreamStatus({
             kind: 'error',
             message: extractReadableErrorMessage(err),
           });
         }
       } finally {
-        if (!cancelled) setIsStormLoading(false);
+        if (!options?.silent) {
+          setIsStormLoading(false);
+        }
       }
-    };
+    },
+    [isConfigured, token, deviceId]
+  );
+
+  // Hydrate initial 24h raw device obs_st observations + connect live WebSocket (zero NearCast / station endpoints)
+  useEffect(() => {
+    if (!isConfigured || !deviceId) {
+      setStreamStatus({ kind: 'unconfigured' });
+      weatherFlowClient.resetStationCalibration();
+      return;
+    }
+
+    let cancelled = false;
+    setStreamStatus({ kind: 'connecting' });
 
     hydrateDevice24h();
-    const pollInterval = setInterval(hydrateDevice24h, 5 * 60_000);
+    const pollInterval = setInterval(() => hydrateDevice24h({ silent: true }), 5 * 60_000);
 
     const handleSocketEvent = (event: WeatherFlowSocketEvent) => {
       if (cancelled) return;
@@ -561,9 +700,9 @@ export default function App() {
       clearInterval(pollInterval);
       disconnect();
     };
-  }, [isConfigured, token, stationId, deviceId, pushAlert]);
+  }, [isConfigured, token, deviceId, pushAlert, hydrateDevice24h]);
 
-  // Fetch Historical Charts whenever preset range changes or custom range is applied
+  // Fetch Historical Charts whenever preset range changes, station connects, page refreshes, or custom range is applied
   const fetchHistory = useCallback(
     async (override?: { range?: HistoryRange; startMs?: number; endMs?: number }) => {
       if (!isConfigured || !deviceId) return;
@@ -574,6 +713,9 @@ export default function App() {
       setIsHistoryLoading(true);
       setHistoryError(null);
       try {
+        const p = prefsRef.current;
+        const resolvedElev =
+          p.stationConnection.elevationMeters ?? p.siteCalibration.stationElevationMeters ?? null;
         const res =
           targetRange === HistoryRange.CUSTOM
             ? await weatherFlowClient.fetchDeviceHistoryWindow({
@@ -581,15 +723,15 @@ export default function App() {
                 startEpochSec: Math.floor(targetStartMs / 1000),
                 endEpochSec: Math.floor(targetEndMs / 1000),
                 deviceId,
-                elevationMeters: prefsRef.current.stationConnection.elevationMeters,
-                siteCalibration: prefsRef.current.siteCalibration,
+                elevationMeters: resolvedElev,
+                siteCalibration: p.siteCalibration,
               })
             : await weatherFlowClient.fetchDeviceHistory({
                 token,
                 range: targetRange,
                 deviceId,
-                elevationMeters: prefsRef.current.stationConnection.elevationMeters,
-                siteCalibration: prefsRef.current.siteCalibration,
+                elevationMeters: resolvedElev,
+                siteCalibration: p.siteCalibration,
               });
         setHistoryChartPoints(res.chartPoints);
         setHistoryRawPoints(res.rawPoints);
@@ -599,14 +741,36 @@ export default function App() {
         setIsHistoryLoading(false);
       }
     },
-    [isConfigured, token, deviceId, stationId, historyRange, customStartMs, customEndMs]
+    [isConfigured, token, deviceId, historyRange, customStartMs, customEndMs]
   );
 
+  // Backfill History & Trends automatically on initial load/refresh and whenever timeframe switches
   useEffect(() => {
-    if (activeTab === 'history' && isConfigured && historyRange !== HistoryRange.CUSTOM) {
-      fetchHistory({ range: historyRange });
-    }
-  }, [activeTab, isConfigured, historyRange, fetchHistory]);
+    if (!isConfigured) return;
+    if (historyRange === HistoryRange.CUSTOM) return;
+    fetchHistory({ range: historyRange });
+  }, [isConfigured, historyRange, fetchHistory]);
+
+  const handleSelectStormInterval = useCallback(
+    (interval: StormInterval) => {
+      setStormInterval(interval);
+      // Immediately backfill fresh REST obs_st history for rolling Storm Center windows (1h/3h/6h/12h/24h)
+      if (isConfigured) {
+        hydrateDevice24h({ silent: observations24h.length > 0 });
+      }
+    },
+    [isConfigured, hydrateDevice24h, observations24h.length]
+  );
+
+  const handleSelectDashboardRoseWindow = useCallback(
+    (win: RollingWindWindow) => {
+      setDashboardRoseWindow(win);
+      if (isConfigured && observations24h.length === 0) {
+        hydrateDevice24h();
+      }
+    },
+    [isConfigured, hydrateDevice24h, observations24h.length]
+  );
 
   const handleApplyCustomHistoryRange = useCallback(
     (startMs: number, endMs: number) => {
@@ -875,7 +1039,7 @@ export default function App() {
             onSelectUnit={(unit: WindUnit) =>
               updatePreferences((prev) => ({ ...prev, windUnit: unit }))
             }
-            onSelectRollingRoseWindow={setDashboardRoseWindow}
+            onSelectRollingRoseWindow={handleSelectDashboardRoseWindow}
             onToggleBrowserNotifications={handleToggleBrowserNotifications}
             onUpdateOpenTerrainTrim={(trim) =>
               updatePreferences((prev) => ({ ...prev, openTerrainTrim: trim }))
@@ -915,7 +1079,8 @@ export default function App() {
             telemetry={telemetry}
             stormSummary={stormSummary}
             isPressureFallWatchActive={isPressureFallWatchActive}
-            onSelectInterval={setStormInterval}
+            isLoading={isStormLoading}
+            onSelectInterval={handleSelectStormInterval}
             onToggleAlerts={(enabled) =>
               updatePreferences((prev) => ({ ...prev, alertsEnabled: enabled }))
             }
@@ -957,6 +1122,7 @@ export default function App() {
             preferences={preferences}
             onUpdatePreferences={updatePreferences}
             onClearCredentials={() => {
+              elevationLookupAttemptedRef.current = null;
               setPreferences((prev) => clearStoredCredentials(prev));
               setTelemetry(EMPTY_TELEMETRY);
               setObservations24h([]);

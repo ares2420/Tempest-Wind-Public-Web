@@ -51,3 +51,72 @@ input[type="range"].tempest-slider::-webkit-slider-thumb:hover {
 .dark input[type="range"].tempest-slider::-webkit-slider-thumb {
   border-color: #0b0f17;
 }
+
+input[type="range"].tempest-slider::-moz-range-thumb {
+  height: 18px;
+  width: 18px;
+  border-radius: 9999px;
+  background: #0ea5e9;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  cursor: pointer;
+}
+
+.dark input[type="range"].tempest-slider::-moz-range-thumb {
+  border-color: #0b0f17;
+}
+
+/* High-contrast graduated threshold slider with larger mobile-friendly thumb */
+input[type="range"].tempest-graduated-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].tempest-graduated-slider::-webkit-slider-runnable-track {
+  height: 10px;
+  background: transparent;
+}
+
+input[type="range"].tempest-graduated-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 22px;
+  width: 22px;
+  border-radius: 9999px;
+  background: #f59e0b;
+  border: 3px solid #ffffff;
+  margin-top: -6px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.38);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 140ms ease;
+}
+
+input[type="range"].tempest-graduated-slider::-webkit-slider-thumb:hover,
+input[type="range"].tempest-graduated-slider:active::-webkit-slider-thumb {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 5px rgba(245, 158, 11, 0.22), 0 2px 8px rgba(15, 23, 42, 0.45);
+}
+
+.dark input[type="range"].tempest-graduated-slider::-webkit-slider-thumb {
+  border-color: #0b0f17;
+}
+
+input[type="range"].tempest-graduated-slider::-moz-range-track {
+  height: 10px;
+  background: transparent;
+}
+
+input[type="range"].tempest-graduated-slider::-moz-range-thumb {
+  height: 22px;
+  width: 22px;
+  border-radius: 9999px;
+  background: #f59e0b;
+  border: 3px solid #ffffff;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.38);
+  cursor: pointer;
+}
+
+.dark input[type="range"].tempest-graduated-slider::-moz-range-thumb {
+  border-color: #0b0f17;
+}

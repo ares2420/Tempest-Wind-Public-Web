@@ -7,6 +7,8 @@ import {
   CloudLightning,
   CloudRain,
   Gauge,
+  Minus,
+  Plus,
   ShieldAlert,
   Trash2,
   Wind,
@@ -23,6 +25,7 @@ import {
 import { estimateOpenTerrainWind } from '../engine/calibration';
 import { classifyPrecipitationPhase, surfaceHazardCompactLabel } from '../engine/meteorology';
 import {
+  clamp,
   convertWindFromMph,
   degreesToCardinal,
   formatWindValue,
@@ -49,11 +52,15 @@ interface WindAlertsScreenProps {
   onOpenSettings: () => void;
 }
 
+const GUST_MIN_MPH = 5;
+const GUST_MAX_MPH = 60;
+const GUST_SCALE_TICKS_MPH = [5, 10, 15, 20, 30, 45, 60];
+
 const GUST_PRESETS_MPH = [
-  { label: 'Breezy', mph: 20 },
-  { label: 'Wind Advisory', mph: 30 },
-  { label: 'High Wind', mph: 45 },
-  { label: 'Severe Gust', mph: 58 },
+  { label: 'Breezy', mph: 10 },
+  { label: 'Wind Advisory', mph: 15 },
+  { label: 'High Wind Warning', mph: 30 },
+  { label: 'Severe Gust', mph: 45 },
 ];
 
 export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
@@ -82,10 +89,18 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
   } = preferences;
 
   const isConfigured = Boolean(
-    preferences.personalAccessToken.trim() && stationConnection.stationId && stationConnection.deviceId
+    preferences.personalAccessToken.trim() && stationConnection.deviceId
   );
   const isLiveData = telemetry.isVerifiedLive || liveTick.lastUpdatedMs > 0;
   const uLabel = windUnitLabel(windUnit);
+
+  const clampedGustMph = clamp(Math.round(gustThresholdMph), GUST_MIN_MPH, GUST_MAX_MPH);
+  const sliderPct = ((clampedGustMph - GUST_MIN_MPH) / (GUST_MAX_MPH - GUST_MIN_MPH)) * 100;
+
+  const setGustThresholdMph = (nextMph: number) => {
+    const safe = clamp(Math.round(nextMph), GUST_MIN_MPH, GUST_MAX_MPH);
+    onUpdatePreferences((prev) => ({ ...prev, gustThresholdMph: safe }));
+  };
 
   const liveEst = useMemo(
     () =>
@@ -296,11 +311,32 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
             </span>
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5">
-            <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-3 flex flex-col justify-between">
               <div className="text-[10px] uppercase tracking-wider text-slate-500">Threshold</div>
-              <div className="text-lg font-mono-tabular font-bold text-amber-600 dark:text-amber-400 mt-0.5">
-                {formatWindValue(gustThresholdMph, windUnit, 0)} {uLabel}
+              <div className="mt-1 flex items-center justify-between gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setGustThresholdMph(clampedGustMph - 1)}
+                  disabled={clampedGustMph <= GUST_MIN_MPH}
+                  aria-label="Decrease gust threshold by 1 mph"
+                  className="w-7 h-7 rounded-lg flex items-center justify-center bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] text-slate-700 dark:text-slate-200 hover:border-amber-500 hover:text-amber-600 dark:hover:text-amber-400 active:scale-95 disabled:opacity-40 transition-all shrink-0 cursor-pointer"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <div className="text-base sm:text-lg font-mono-tabular font-bold text-amber-600 dark:text-amber-400 text-center leading-tight whitespace-nowrap">
+                  {formatWindValue(clampedGustMph, windUnit, 0)}{' '}
+                  <span className="text-xs font-semibold">{uLabel}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setGustThresholdMph(clampedGustMph + 1)}
+                  disabled={clampedGustMph >= GUST_MAX_MPH}
+                  aria-label="Increase gust threshold by 1 mph"
+                  className="w-7 h-7 rounded-lg flex items-center justify-center bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] text-slate-700 dark:text-slate-200 hover:border-amber-500 hover:text-amber-600 dark:hover:text-amber-400 active:scale-95 disabled:opacity-40 transition-all shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
               </div>
             </div>
             <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-3">
@@ -342,34 +378,100 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
             </div>
           </div>
 
-          {/* Threshold Slider + Quick Presets */}
-          <div className="pt-2 border-t border-[#E6ECF5] dark:border-[#1E293B] space-y-3">
-            <input
-              type="range"
-              min={10}
-              max={75}
-              step={1}
-              value={gustThresholdMph}
-              onChange={(e) =>
-                onUpdatePreferences((prev) => ({
-                  ...prev,
-                  gustThresholdMph: Number(e.target.value),
-                }))
-              }
-              className="w-full tempest-slider bg-slate-200 dark:bg-slate-800 rounded-full h-1.5"
-              aria-label="High wind gust alert threshold"
-            />
-            <div className="flex flex-wrap gap-1.5">
+          {/* High-Contrast Graduated Threshold Slider (5-60 mph) + Quick Presets */}
+          <div className="pt-3 border-t border-[#E6ECF5] dark:border-[#1E293B] space-y-4">
+            <div className="pt-7 pb-1">
+              {/* Track + Floating Live Value Badge + Native Accessible Range Input */}
+              <div className="relative h-6 flex items-center">
+                {/* Live Floating Value Badge above thumb */}
+                <div
+                  className="pointer-events-none absolute -top-7 z-10 flex flex-col items-center"
+                  style={{
+                    left: `calc(${sliderPct}% + ${11 - sliderPct * 0.22}px)`,
+                    transform: `translateX(${-clamp(sliderPct, 10, 90)}%)`,
+                  }}
+                >
+                  <span className="px-2 py-0.5 rounded-md text-[11px] font-mono-tabular font-bold bg-slate-900 text-amber-400 dark:bg-amber-400 dark:text-slate-950 shadow-sm whitespace-nowrap">
+                    {formatWindValue(clampedGustMph, windUnit, 0)} {uLabel}
+                  </span>
+                </div>
+
+                {/* High-contrast background track rail */}
+                <div className="w-full h-2.5 rounded-full bg-slate-200 dark:bg-slate-800 border border-slate-300/80 dark:border-slate-700 overflow-hidden relative">
+                  {/* Filled active gradient up to thumb */}
+                  <div
+                    className="h-full rounded-full transition-[width] duration-75"
+                    style={{
+                      width: `${sliderPct}%`,
+                      background:
+                        'linear-gradient(90deg, #0EA5E9 0%, #F59E0B 55%, #EF4444 100%)',
+                    }}
+                  />
+                </div>
+
+                {/* Native interactive range slider layered transparently on top */}
+                <input
+                  type="range"
+                  min={GUST_MIN_MPH}
+                  max={GUST_MAX_MPH}
+                  step={1}
+                  value={clampedGustMph}
+                  onChange={(e) => setGustThresholdMph(Number(e.target.value))}
+                  className="absolute inset-0 w-full h-full tempest-graduated-slider z-20"
+                  aria-label="High wind gust alert threshold"
+                />
+              </div>
+
+              {/* Graduated Tick Marks & Numeric Scale Labels aligned directly underneath track */}
+              <div className="relative h-7 mt-0.5 select-none">
+                {GUST_SCALE_TICKS_MPH.map((tickMph) => {
+                  const pct =
+                    ((tickMph - GUST_MIN_MPH) / (GUST_MAX_MPH - GUST_MIN_MPH)) * 100;
+                  const isActiveTick = clampedGustMph === tickMph;
+                  const tickDisplay = Math.round(convertWindFromMph(tickMph, windUnit));
+                  return (
+                    <button
+                      key={tickMph}
+                      type="button"
+                      onClick={() => setGustThresholdMph(tickMph)}
+                      style={{
+                        left: `calc(${pct}% + ${11 - pct * 0.22}px)`,
+                      }}
+                      className="absolute top-0 -translate-x-1/2 flex flex-col items-center group cursor-pointer"
+                      aria-label={`Set threshold to ${tickDisplay} ${uLabel}`}
+                    >
+                      <span
+                        className={`w-[1.5px] transition-colors ${
+                          isActiveTick
+                            ? 'h-2.5 bg-amber-500'
+                            : 'h-2 bg-slate-400 dark:bg-slate-500 group-hover:bg-sky-500'
+                        }`}
+                      />
+                      <span
+                        className={`text-[10px] font-mono-tabular mt-0.5 leading-none transition-colors ${
+                          isActiveTick
+                            ? 'font-bold text-amber-600 dark:text-amber-400'
+                            : 'font-medium text-slate-500 dark:text-slate-400 group-hover:text-slate-900 dark:group-hover:text-slate-100'
+                        }`}
+                      >
+                        {tickDisplay}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Practical Wind Gust Preset Pills */}
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-1.5">
               {GUST_PRESETS_MPH.map((preset) => {
-                const active = Math.round(gustThresholdMph) === preset.mph;
+                const active = clampedGustMph === preset.mph;
                 return (
                   <button
                     key={preset.mph}
                     type="button"
-                    onClick={() =>
-                      onUpdatePreferences((prev) => ({ ...prev, gustThresholdMph: preset.mph }))
-                    }
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
+                    onClick={() => setGustThresholdMph(preset.mph)}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap ${
                       active
                         ? 'bg-amber-500/15 border-amber-500 text-amber-700 dark:text-amber-300 font-semibold'
                         : 'bg-[#F4F6FA] dark:bg-[#0B0F17] border-[#DCE3EE] dark:border-[#1E293B] text-slate-600 dark:text-slate-300 hover:border-slate-400'

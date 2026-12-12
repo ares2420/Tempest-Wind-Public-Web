@@ -147,27 +147,78 @@ export const WindHistoryChart: React.FC<{
   unit: WindUnit;
   thresholdMph: number;
   title?: string;
-}> = ({ points, unit, thresholdMph, title = 'Wind Speed, Gusts & Lulls' }) => {
+  expandable?: boolean;
+  isExpanded?: boolean;
+  onToggleExpand?: () => void;
+  expandedPoints?: HistoryPoint[];
+  headerControls?: React.ReactNode;
+  isLoading?: boolean;
+}> = ({
+  points,
+  unit,
+  thresholdMph,
+  title = 'Wind Speed, Gusts & Lulls',
+  expandable = false,
+  isExpanded = false,
+  onToggleExpand,
+  expandedPoints,
+  headerControls,
+  isLoading = false,
+}) => {
   const gradId = useId();
+  const activePoints =
+    isExpanded && expandedPoints && expandedPoints.length >= 2 ? expandedPoints : points;
   const w = 720;
-  const h = 250;
-  const pad = { top: 20, right: 20, bottom: 32, left: 46 };
+  const h = isExpanded ? 450 : 250;
+  const pad = isExpanded
+    ? { top: 24, right: 24, bottom: 38, left: 50 }
+    : { top: 20, right: 20, bottom: 32, left: 46 };
   const plotW = w - pad.left - pad.right;
   const plotH = h - pad.top - pad.bottom;
 
   const { containerRef, activeIdx, handlers } = useChartScrubber({
-    count: points.length,
+    count: activePoints.length,
     svgWidth: w,
     padLeft: pad.left,
     plotWidth: plotW,
   });
 
-  if (points.length < 2) {
+  const expandButton =
+    expandable && onToggleExpand ? (
+      <button
+        type="button"
+        onClick={onToggleExpand}
+        aria-expanded={isExpanded}
+        aria-label={isExpanded ? 'Collapse Daily Wind Trends' : 'Expand Daily Wind Trends'}
+        title={isExpanded ? 'Collapse chart' : 'Expand chart for detailed inspection'}
+        className={`inline-flex items-center justify-center min-w-[30px] h-7 px-2.5 rounded-full text-sm font-mono font-bold border transition-colors cursor-pointer ${
+          isExpanded
+            ? 'bg-slate-900 text-white border-slate-900 dark:bg-sky-400 dark:text-slate-950 dark:border-sky-400 hover:opacity-90'
+            : 'bg-[#EEF2F7] dark:bg-[#1A2234] border-[#DCE3EE] dark:border-[#1E293B] text-slate-700 dark:text-slate-200 hover:border-sky-500 hover:text-sky-600 dark:hover:text-sky-400'
+        }`}
+      >
+        {isExpanded ? '−' : '+'}
+      </button>
+    ) : null;
+
+  if (activePoints.length < 2) {
     return (
-      <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-5">
-        <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{title}</h3>
-        <div className="h-[220px] flex items-center justify-center text-xs text-slate-500 dark:text-slate-400">
-          Connect your Tempest station to load historical wind trends.
+      <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5 transition-all duration-300">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{title}</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            {headerControls}
+            {expandButton}
+          </div>
+        </div>
+        <div
+          className={`${
+            isExpanded ? 'h-[360px]' : 'h-[220px]'
+          } flex items-center justify-center text-xs text-slate-500 dark:text-slate-400 transition-all duration-300`}
+        >
+          {isLoading
+            ? 'Syncing historical wind observations from Tempest REST API...'
+            : 'Connect your Tempest station to load historical wind trends.'}
         </div>
       </div>
     );
@@ -176,43 +227,86 @@ export const WindHistoryChart: React.FC<{
   const maxSpeedMph = Math.max(
     thresholdMph * 1.15,
     15,
-    ...points.map((p) => Math.max(p.gustMph, p.avgMph))
+    ...activePoints.map((p) => Math.max(p.gustMph, p.avgMph))
   );
-  const minTs = points[0].timestampMs;
-  const maxTs = points[points.length - 1].timestampMs;
+  const minTs = activePoints[0].timestampMs;
+  const maxTs = activePoints[activePoints.length - 1].timestampMs;
   const spanMs = Math.max(60_000, maxTs - minTs);
 
-  const xFor = (i: number) => pad.left + (i / (points.length - 1)) * plotW;
+  const xFor = (i: number) => pad.left + (i / (activePoints.length - 1)) * plotW;
   const yFor = (mph: number) => pad.top + plotH - (Math.max(0, mph) / maxSpeedMph) * plotH;
 
-  const gustPath = points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${xFor(i)} ${yFor(p.gustMph)}`).join(' ');
-  const avgPath = points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${xFor(i)} ${yFor(p.avgMph)}`).join(' ');
-  const lullPath = points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${xFor(i)} ${yFor(p.lullMph)}`).join(' ');
-  const gustArea = `${gustPath} L ${xFor(points.length - 1)} ${pad.top + plotH} L ${xFor(0)} ${pad.top + plotH} Z`;
+  const gustPath = activePoints
+    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${xFor(i)} ${yFor(p.gustMph)}`)
+    .join(' ');
+  const avgPath = activePoints
+    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${xFor(i)} ${yFor(p.avgMph)}`)
+    .join(' ');
+  const lullPath = activePoints
+    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${xFor(i)} ${yFor(p.lullMph)}`)
+    .join(' ');
+  const gustArea = `${gustPath} L ${xFor(activePoints.length - 1)} ${pad.top + plotH} L ${xFor(0)} ${pad.top + plotH} Z`;
   const thresholdY = yFor(thresholdMph);
 
-  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => ({
+  const yFractions = isExpanded
+    ? [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1]
+    : [0, 0.25, 0.5, 0.75, 1];
+  const yTicks = yFractions.map((f, idx) => ({
     val: convertWindFromMph(maxSpeedMph * f, unit),
     y: pad.top + plotH * (1 - f),
+    isMinor: isExpanded && idx % 2 === 1,
   }));
 
-  const xTickIndices = [0, Math.floor(points.length * 0.33), Math.floor(points.length * 0.66), points.length - 1];
-  const hovered = activeIdx != null ? points[activeIdx] : null;
+  const xTickIndices = isExpanded
+    ? [0, 1, 2, 3, 4, 5, 6].map((step) =>
+        Math.min(activePoints.length - 1, Math.round((step / 6) * (activePoints.length - 1)))
+      )
+    : [
+        0,
+        Math.floor(activePoints.length * 0.33),
+        Math.floor(activePoints.length * 0.66),
+        activePoints.length - 1,
+      ];
+
+  const hovered = activeIdx != null ? activePoints[activeIdx] : null;
   const uLabel = windUnitLabel(unit);
   const cursorXFrac = activeIdx != null ? xFor(activeIdx) / w : 0;
 
+  // Expanded inspection summary statistics
+  let peakGustPt = activePoints[0];
+  let sumAvgMph = 0;
+  let minLullMph = Infinity;
+  for (const pt of activePoints) {
+    if (pt.gustMph > peakGustPt.gustMph) peakGustPt = pt;
+    sumAvgMph += pt.avgMph;
+    if (pt.lullMph < minLullMph) minLullMph = pt.lullMph;
+  }
+  const meanAvgMph = sumAvgMph / activePoints.length;
+  const gustFactor = meanAvgMph >= 0.5 ? peakGustPt.gustMph / meanAvgMph : null;
+
   return (
-    <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <div>
-          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{title}</h3>
+    <div
+      className={`rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5 transition-all duration-300 ${
+        isExpanded ? 'col-span-full ring-1 ring-sky-500/25 shadow-sm' : ''
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{title}</h3>
+            {isLoading && (
+              <span className="text-[10px] font-mono text-sky-600 dark:text-sky-400">
+                Syncing…
+              </span>
+            )}
+          </div>
           {hovered ? (
             <p className="text-xs font-mono-tabular text-sky-600 dark:text-sky-400 mt-0.5">
               {formatTooltipTime(hovered.timestampMs)} · Gust{' '}
               {convertWindFromMph(hovered.gustMph, unit).toFixed(1)} · Avg{' '}
               {convertWindFromMph(hovered.avgMph, unit).toFixed(1)} · Lull{' '}
               {convertWindFromMph(hovered.lullMph, unit).toFixed(1)} {uLabel} (
-              {degreesToCardinal(hovered.directionDeg)})
+              {Math.round(hovered.directionDeg)}° {degreesToCardinal(hovered.directionDeg)})
             </p>
           ) : (
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -221,19 +315,24 @@ export const WindHistoryChart: React.FC<{
           )}
         </div>
 
-        <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
-          <span className="inline-flex items-center gap-1">
-            <span className="w-2.5 h-0.5 bg-amber-500 inline-block" /> Gust
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="w-2.5 h-0.5 bg-sky-500 inline-block" /> Avg
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="w-2.5 h-0.5 bg-emerald-500 inline-block" /> Lull
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="w-2.5 h-0.5 bg-rose-500 inline-block" /> Alert
-          </span>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2.5 h-0.5 bg-amber-500 inline-block" /> Gust
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2.5 h-0.5 bg-sky-500 inline-block" /> Avg
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2.5 h-0.5 bg-emerald-500 inline-block" /> Lull
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2.5 h-0.5 bg-rose-500 inline-block" /> Alert
+            </span>
+          </div>
+
+          {headerControls}
+          {expandButton}
         </div>
       </div>
 
@@ -244,30 +343,40 @@ export const WindHistoryChart: React.FC<{
       >
         {hovered && activeIdx != null && (
           <div
-            className="pointer-events-none absolute top-1 z-20 rounded-xl bg-slate-900/95 dark:bg-slate-950/95 text-white border border-slate-700/80 shadow-lg backdrop-blur-sm px-2.5 py-1.5 text-[11px] font-mono-tabular whitespace-nowrap"
+            className={`pointer-events-none absolute top-1 z-20 rounded-xl bg-slate-900/95 dark:bg-slate-950/95 text-white border border-slate-700/80 shadow-lg backdrop-blur-sm font-mono-tabular whitespace-nowrap ${
+              isExpanded ? 'px-3.5 py-2.5 text-xs' : 'px-2.5 py-1.5 text-[11px]'
+            }`}
             style={{
               left: `${cursorXFrac * 100}%`,
               transform: `translateX(${-clamp(cursorXFrac, 0.04, 0.96) * 100}%)`,
             }}
           >
-            <div className="text-[10px] text-slate-300 font-medium">
-              {formatTooltipTime(hovered.timestampMs)} · {degreesToCardinal(hovered.directionDeg)}
+            <div
+              className={`${
+                isExpanded ? 'text-[11px]' : 'text-[10px]'
+              } text-slate-300 font-medium`}
+            >
+              {formatTooltipTime(hovered.timestampMs)} · {Math.round(hovered.directionDeg)}°{' '}
+              {degreesToCardinal(hovered.directionDeg)}
             </div>
-            <div className="flex items-center gap-2 mt-0.5">
-              <span className="text-amber-400 font-bold">
-                G {convertWindFromMph(hovered.gustMph, unit).toFixed(1)}
+            <div className={`flex items-center ${isExpanded ? 'gap-3 mt-1' : 'gap-2 mt-0.5'}`}>
+              <span className={`text-amber-400 font-bold ${isExpanded ? 'text-sm' : ''}`}>
+                Gust {convertWindFromMph(hovered.gustMph, unit).toFixed(1)}
               </span>
-              <span className="text-sky-400 font-bold">
-                A {convertWindFromMph(hovered.avgMph, unit).toFixed(1)}
+              <span className={`text-sky-400 font-bold ${isExpanded ? 'text-sm' : ''}`}>
+                Avg {convertWindFromMph(hovered.avgMph, unit).toFixed(1)}
               </span>
-              <span className="text-emerald-400 font-semibold">
-                L {convertWindFromMph(hovered.lullMph, unit).toFixed(1)} {uLabel}
+              <span className={`text-emerald-400 font-semibold ${isExpanded ? 'text-xs' : ''}`}>
+                Lull {convertWindFromMph(hovered.lullMph, unit).toFixed(1)} {uLabel}
               </span>
             </div>
           </div>
         )}
 
-        <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-auto block pointer-events-none">
+        <svg
+          viewBox={`0 0 ${w} ${h}`}
+          className="w-full h-auto block pointer-events-none transition-all duration-300"
+        >
           <defs>
             <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#F59E0B" stopOpacity="0.24" />
@@ -282,37 +391,68 @@ export const WindHistoryChart: React.FC<{
                 y1={t.y}
                 x2={w - pad.right}
                 y2={t.y}
-                className="stroke-slate-200 dark:stroke-slate-800"
-                strokeWidth="1"
+                className={
+                  t.isMinor
+                    ? 'stroke-slate-200/70 dark:stroke-slate-800/70'
+                    : 'stroke-slate-200 dark:stroke-slate-800'
+                }
+                strokeWidth={t.isMinor ? '0.8' : '1'}
+                strokeDasharray={t.isMinor ? '3 3' : undefined}
               />
               <text
                 x={pad.left - 8}
                 y={t.y + 3.5}
                 textAnchor="end"
-                className="fill-slate-400 font-mono text-[10px]"
+                className={`fill-slate-400 font-mono ${
+                  t.isMinor ? 'text-[9px] opacity-75' : 'text-[10px]'
+                }`}
               >
-                {t.val.toFixed(0)}
+                {isExpanded && maxSpeedMph < 20 ? t.val.toFixed(1) : t.val.toFixed(0)}
               </text>
             </g>
           ))}
 
           {/* Threshold dashed line */}
           {thresholdY >= pad.top && thresholdY <= pad.top + plotH && (
-            <line
-              x1={pad.left}
-              y1={thresholdY}
-              x2={w - pad.right}
-              y2={thresholdY}
-              stroke="#EF4444"
-              strokeOpacity="0.65"
-              strokeWidth="1.2"
-              strokeDasharray="5 4"
-            />
+            <g>
+              <line
+                x1={pad.left}
+                y1={thresholdY}
+                x2={w - pad.right}
+                y2={thresholdY}
+                stroke="#EF4444"
+                strokeOpacity="0.65"
+                strokeWidth="1.2"
+                strokeDasharray="5 4"
+              />
+              {isExpanded && (
+                <text
+                  x={w - pad.right - 4}
+                  y={thresholdY - 5}
+                  textAnchor="end"
+                  className="fill-rose-500 font-mono text-[9.5px] font-semibold"
+                >
+                  Alert {convertWindFromMph(thresholdMph, unit).toFixed(0)} {uLabel}
+                </text>
+              )}
+            </g>
           )}
 
           <path d={gustArea} fill={`url(#${gradId})`} />
-          <path d={gustPath} fill="none" stroke="#F59E0B" strokeWidth="2" strokeLinejoin="round" />
-          <path d={avgPath} fill="none" stroke="#0EA5E9" strokeWidth="2.2" strokeLinejoin="round" />
+          <path
+            d={gustPath}
+            fill="none"
+            stroke="#F59E0B"
+            strokeWidth={isExpanded ? '2.2' : '2'}
+            strokeLinejoin="round"
+          />
+          <path
+            d={avgPath}
+            fill="none"
+            stroke="#0EA5E9"
+            strokeWidth={isExpanded ? '2.5' : '2.2'}
+            strokeLinejoin="round"
+          />
           <path
             d={lullPath}
             fill="none"
@@ -330,31 +470,31 @@ export const WindHistoryChart: React.FC<{
                 x2={xFor(activeIdx)}
                 y2={pad.top + plotH}
                 className="stroke-sky-500/80 dark:stroke-sky-400/80"
-                strokeWidth="1.25"
+                strokeWidth={isExpanded ? '1.5' : '1.25'}
               />
               <circle
                 cx={xFor(activeIdx)}
-                cy={yFor(points[activeIdx].gustMph)}
-                r="4.5"
+                cy={yFor(activePoints[activeIdx].gustMph)}
+                r={isExpanded ? '5.5' : '4.5'}
                 fill="#F59E0B"
                 className="stroke-white dark:stroke-[#111827]"
-                strokeWidth="1.6"
+                strokeWidth="1.8"
               />
               <circle
                 cx={xFor(activeIdx)}
-                cy={yFor(points[activeIdx].avgMph)}
-                r="4.5"
+                cy={yFor(activePoints[activeIdx].avgMph)}
+                r={isExpanded ? '5.5' : '4.5'}
                 fill="#0EA5E9"
                 className="stroke-white dark:stroke-[#111827]"
-                strokeWidth="1.6"
+                strokeWidth="1.8"
               />
               <circle
                 cx={xFor(activeIdx)}
-                cy={yFor(points[activeIdx].lullMph)}
-                r="3.5"
+                cy={yFor(activePoints[activeIdx].lullMph)}
+                r={isExpanded ? '4.5' : '3.5'}
                 fill="#10B981"
                 className="stroke-white dark:stroke-[#111827]"
-                strokeWidth="1.3"
+                strokeWidth="1.5"
               />
             </g>
           )}
@@ -363,15 +503,72 @@ export const WindHistoryChart: React.FC<{
             <text
               key={i}
               x={xFor(idx)}
-              y={h - 8}
+              y={h - 10}
               textAnchor={i === 0 ? 'start' : i === xTickIndices.length - 1 ? 'end' : 'middle'}
               className="fill-slate-400 font-mono text-[10px]"
             >
-              {formatAxisTime(points[idx].timestampMs, spanMs)}
+              {formatAxisTime(activePoints[idx].timestampMs, spanMs)}
             </text>
           ))}
         </svg>
       </div>
+
+      {/* Expanded Peak & Average Inspection Summary Strip */}
+      {isExpanded && (
+        <div className="mt-4 pt-3.5 border-t border-[#E6ECF5] dark:border-[#1E293B] grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/75 border border-[#E6ECF5] dark:border-[#1E293B] px-3 py-2.5">
+            <div className="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Peak Gust
+            </div>
+            <div className="text-sm font-mono-tabular font-bold text-amber-600 dark:text-amber-400 mt-0.5">
+              {convertWindFromMph(peakGustPt.gustMph, unit).toFixed(1)} {uLabel}{' '}
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                {degreesToCardinal(peakGustPt.directionDeg)}
+              </span>
+            </div>
+            <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+              {formatTooltipTime(peakGustPt.timestampMs)}
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/75 border border-[#E6ECF5] dark:border-[#1E293B] px-3 py-2.5">
+            <div className="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Mean Sustained
+            </div>
+            <div className="text-sm font-mono-tabular font-bold text-sky-600 dark:text-sky-400 mt-0.5">
+              {convertWindFromMph(meanAvgMph, unit).toFixed(1)} {uLabel}
+            </div>
+            <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+              Window average
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/75 border border-[#E6ECF5] dark:border-[#1E293B] px-3 py-2.5">
+            <div className="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Lowest Lull
+            </div>
+            <div className="text-sm font-mono-tabular font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
+              {convertWindFromMph(Number.isFinite(minLullMph) ? minLullMph : 0, unit).toFixed(1)}{' '}
+              {uLabel}
+            </div>
+            <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+              Minimum calm trough
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/75 border border-[#E6ECF5] dark:border-[#1E293B] px-3 py-2.5">
+            <div className="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Gust Factor / Bins
+            </div>
+            <div className="text-sm font-mono-tabular font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+              {gustFactor != null ? `${gustFactor.toFixed(2)}×` : '—'}
+            </div>
+            <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+              {activePoints.length} plotted points
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -379,8 +576,11 @@ export const WindHistoryChart: React.FC<{
 export const PressureDewPointChart: React.FC<{
   points: HistoryPoint[];
   title?: string;
-}> = ({ points, title = 'Sea-Level Pressure & Dew Point' }) => {
-  const valid = points.filter((p) => p.pressureInHg != null && p.pressureInHg > 25);
+  isLoading?: boolean;
+}> = ({ points, title = 'Sea-Level Pressure & Dew Point', isLoading = false }) => {
+  const valid = points.filter(
+    (p) => p.pressureInHg != null && Number.isFinite(p.pressureInHg) && p.pressureInHg > 15 && p.pressureInHg < 34
+  );
   const w = 720;
   const h = 210;
   const pad = { top: 18, right: 44, bottom: 30, left: 48 };
@@ -399,7 +599,9 @@ export const PressureDewPointChart: React.FC<{
       <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-5">
         <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{title}</h3>
         <div className="h-[180px] flex items-center justify-center text-xs text-slate-500 dark:text-slate-400">
-          Awaiting calibrated Sea-Level Pressure history...
+          {isLoading
+            ? 'Backfilling barometric pressure & dew point from Tempest REST API...'
+            : 'Connect your Tempest station to load Sea-Level Pressure & Dew Point history.'}
         </div>
       </div>
     );
@@ -560,7 +762,8 @@ export const PressureDewPointChart: React.FC<{
 export const RainAccumulationChart: React.FC<{
   points: HistoryPoint[];
   rainCalibrationTrim: number;
-}> = ({ points, rainCalibrationTrim }) => {
+  isLoading?: boolean;
+}> = ({ points, rainCalibrationTrim, isLoading = false }) => {
   const w = 720;
   const h = 190;
   const pad = { top: 18, right: 16, bottom: 28, left: 46 };
@@ -582,7 +785,9 @@ export const RainAccumulationChart: React.FC<{
           Precipitation Accumulation (Raw vs Calibrated)
         </h3>
         <div className="h-[150px] flex items-center justify-center text-xs text-slate-500 dark:text-slate-400">
-          No precipitation intervals in this window.
+          {isLoading
+            ? 'Backfilling precipitation observations from Tempest REST API...'
+            : 'No precipitation intervals in this window.'}
         </div>
       </div>
     );
@@ -723,18 +928,145 @@ export const LightningRadarChart: React.FC<{
   strikes: LightningStrikeEvent[];
   alertDistanceMi: number;
   closestStrikeMi: number | null;
-}> = ({ strikes, alertDistanceMi, closestStrikeMi }) => {
-  const size = 220;
+  isExpanded?: boolean;
+}> = ({ strikes, alertDistanceMi, closestStrikeMi, isExpanded = false }) => {
+  const glowId = useId();
+  const size = isExpanded ? 400 : 220;
   const cx = size / 2;
   const cy = size / 2;
   const maxMi = 40;
-  const maxR = 92;
-  const rings = [10, 20, 30, 40];
+  const maxR = isExpanded ? 172 : 92;
+  const rings = isExpanded ? [5, 10, 15, 25, 40] : [10, 20, 30, 40];
   const alertR = (Math.min(maxMi, alertDistanceMi) / maxMi) * maxR;
+
+  // Compute radial density bands for glowing pulse density rings in expanded inspection mode
+  const densityBands = isExpanded
+    ? [
+        { innerMi: 0, outerMi: 5 },
+        { innerMi: 5, outerMi: 10 },
+        { innerMi: 10, outerMi: 15 },
+        { innerMi: 15, outerMi: 25 },
+        { innerMi: 25, outerMi: 40 },
+      ].map((band) => {
+        const count = strikes.filter(
+          (s) => s.distanceMi > band.innerMi && s.distanceMi <= band.outerMi
+        ).length;
+        const innerR = (band.innerMi / maxMi) * maxR;
+        const outerR = (band.outerMi / maxMi) * maxR;
+        return {
+          ...band,
+          count,
+          midR: (innerR + outerR) / 2,
+          thickness: Math.max(4, outerR - innerR),
+          isAlertZone: band.outerMi <= alertDistanceMi + 1,
+        };
+      })
+    : [];
+  const maxBandCount = Math.max(1, ...densityBands.map((b) => b.count));
+
+  const plottedStrikes = strikes.slice(isExpanded ? -40 : -15);
 
   return (
     <div className="flex flex-col items-center">
-      <svg viewBox={`0 0 ${size} ${size}`} className="w-full max-w-[220px] h-auto">
+      <svg
+        viewBox={`0 0 ${size} ${size}`}
+        className={`w-full h-auto transition-all duration-300 ${
+          isExpanded ? 'max-w-[400px]' : 'max-w-[220px]'
+        }`}
+      >
+        <defs>
+          <filter id={glowId} x="-35%" y="-35%" width="170%" height="170%">
+            <feGaussianBlur stdDeviation={isExpanded ? '4.5' : '2.5'} result="blur" />
+            <feMerge>
+              <feMergeNode in="blur" />
+              <feMergeNode in="SourceGraphic" />
+            </feMerge>
+          </filter>
+        </defs>
+
+        {/* Subtle radar background disc & N/E/S/W crosshairs when expanded */}
+        {isExpanded && (
+          <g>
+            <circle
+              cx={cx}
+              cy={cy}
+              r={maxR}
+              className="fill-slate-100/55 dark:fill-slate-900/60"
+            />
+            <line
+              x1={cx - maxR}
+              y1={cy}
+              x2={cx + maxR}
+              y2={cy}
+              className="stroke-slate-200/80 dark:stroke-slate-800/80"
+              strokeWidth="1"
+            />
+            <line
+              x1={cx}
+              y1={cy - maxR}
+              x2={cx}
+              y2={cy + maxR}
+              className="stroke-slate-200/80 dark:stroke-slate-800/80"
+              strokeWidth="1"
+            />
+            <text
+              x={cx}
+              y={cy - maxR - 7}
+              textAnchor="middle"
+              className="fill-slate-400 font-mono text-[10px] font-bold"
+            >
+              N
+            </text>
+            <text
+              x={cx + maxR + 10}
+              y={cy + 3.5}
+              textAnchor="middle"
+              className="fill-slate-400 font-mono text-[10px] font-bold"
+            >
+              E
+            </text>
+            <text
+              x={cx}
+              y={cy + maxR + 14}
+              textAnchor="middle"
+              className="fill-slate-400 font-mono text-[10px] font-bold"
+            >
+              S
+            </text>
+            <text
+              x={cx - maxR - 10}
+              y={cy + 3.5}
+              textAnchor="middle"
+              className="fill-slate-400 font-mono text-[10px] font-bold"
+            >
+              W
+            </text>
+          </g>
+        )}
+
+        {/* Glowing pulse density bands in expanded mode */}
+        {isExpanded &&
+          densityBands
+            .filter((b) => b.count > 0)
+            .map((band) => {
+              const intensity = 0.16 + 0.34 * (band.count / maxBandCount);
+              const color = band.isAlertZone ? '#EF4444' : '#F59E0B';
+              return (
+                <circle
+                  key={`density_${band.outerMi}`}
+                  cx={cx}
+                  cy={cy}
+                  r={band.midR}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={band.thickness * 0.72}
+                  strokeOpacity={intensity}
+                  filter={`url(#${glowId})`}
+                />
+              );
+            })}
+
+        {/* Concentric distance rings */}
         {rings.map((mi) => {
           const r = (mi / maxMi) * maxR;
           return (
@@ -745,14 +1077,16 @@ export const LightningRadarChart: React.FC<{
                 r={r}
                 fill="none"
                 className="stroke-slate-200 dark:stroke-slate-800"
-                strokeWidth="1"
+                strokeWidth={isExpanded ? '1.1' : '1'}
               />
               <text
-                x={cx + 3}
-                y={cy - r + 10}
-                className="fill-slate-400 font-mono text-[8.5px]"
+                x={cx + 4}
+                y={cy - r + (isExpanded ? 12 : 10)}
+                className={`fill-slate-500 dark:fill-slate-400 font-mono ${
+                  isExpanded ? 'text-[10px] font-semibold' : 'text-[8.5px]'
+                }`}
               >
-                {mi}mi
+                {mi} mi
               </text>
             </g>
           );
@@ -764,49 +1098,131 @@ export const LightningRadarChart: React.FC<{
           cy={cy}
           r={alertR}
           fill="#EF4444"
-          fillOpacity="0.08"
+          fillOpacity={isExpanded ? '0.09' : '0.08'}
           stroke="#EF4444"
-          strokeWidth="1.4"
-          strokeDasharray="4 3"
+          strokeWidth={isExpanded ? '1.8' : '1.4'}
+          strokeDasharray="5 3.5"
         />
+        {isExpanded && (
+          <text
+            x={cx - 4}
+            y={cy + alertR - 5}
+            textAnchor="end"
+            className="fill-rose-500 font-mono text-[9.5px] font-bold"
+          >
+            Alert {alertDistanceMi.toFixed(0)} mi
+          </text>
+        )}
 
-        {/* Closest strike distance ring */}
+        {/* Closest strike distance ring + animated glowing pulse */}
         {closestStrikeMi != null && closestStrikeMi <= maxMi && (
-          <circle
-            cx={cx}
-            cy={cy}
-            r={(closestStrikeMi / maxMi) * maxR}
-            fill="none"
-            stroke="#F59E0B"
-            strokeWidth="2"
-          />
+          <g>
+            <circle
+              cx={cx}
+              cy={cy}
+              r={(closestStrikeMi / maxMi) * maxR}
+              fill="none"
+              stroke={closestStrikeMi <= alertDistanceMi ? '#EF4444' : '#F59E0B'}
+              strokeWidth={isExpanded ? '2.2' : '2'}
+              filter={isExpanded ? `url(#${glowId})` : undefined}
+            />
+            {isExpanded && (
+              <circle
+                cx={cx}
+                cy={cy}
+                r={(closestStrikeMi / maxMi) * maxR}
+                fill="none"
+                stroke={closestStrikeMi <= alertDistanceMi ? '#EF4444' : '#F59E0B'}
+                strokeWidth="2"
+                strokeOpacity="0.55"
+              >
+                <animate
+                  attributeName="r"
+                  from={String(Math.max(4, (closestStrikeMi / maxMi) * maxR - 4))}
+                  to={String(Math.min(maxR, (closestStrikeMi / maxMi) * maxR + 12))}
+                  dur="2.4s"
+                  repeatCount="indefinite"
+                />
+                <animate
+                  attributeName="stroke-opacity"
+                  from="0.65"
+                  to="0"
+                  dur="2.4s"
+                  repeatCount="indefinite"
+                />
+              </circle>
+            )}
+          </g>
         )}
 
         {/* Strike markers distributed around distance ring */}
-        {strikes.slice(-15).map((s, idx) => {
+        {plottedStrikes.map((s, idx) => {
           const r = (Math.min(maxMi, s.distanceMi) / maxMi) * maxR;
           const angle = ((idx * 137.5) * Math.PI) / 180;
           const x = cx + r * Math.cos(angle);
           const y = cy + r * Math.sin(angle);
           const insideAlert = s.distanceMi <= alertDistanceMi;
+          const isMostRecent = idx === plottedStrikes.length - 1;
+          const dotR = isExpanded
+            ? insideAlert
+              ? isMostRecent
+                ? 6
+                : 5
+              : isMostRecent
+              ? 4.8
+              : 3.8
+            : insideAlert
+            ? 4.5
+            : 3.2;
+
           return (
-            <circle
-              key={`${s.timestampMs}_${idx}`}
-              cx={x}
-              cy={y}
-              r={insideAlert ? 4.5 : 3.2}
-              fill={insideAlert ? '#EF4444' : '#F59E0B'}
-              fillOpacity="0.9"
-            />
+            <g key={`${s.timestampMs}_${idx}`}>
+              {isExpanded && (
+                <circle
+                  cx={x}
+                  cy={y}
+                  r={dotR + 3.5}
+                  fill={insideAlert ? '#EF4444' : '#F59E0B'}
+                  fillOpacity={isMostRecent ? '0.32' : '0.16'}
+                />
+              )}
+              <circle
+                cx={x}
+                cy={y}
+                r={dotR}
+                fill={insideAlert ? '#EF4444' : '#F59E0B'}
+                fillOpacity={isMostRecent ? '1' : '0.88'}
+                className={isExpanded ? 'stroke-white dark:stroke-[#0B0F17]' : undefined}
+                strokeWidth={isExpanded ? '1.1' : undefined}
+              />
+            </g>
           );
         })}
 
         {/* Station center dot */}
-        <circle cx={cx} cy={cy} r="4" fill="#0EA5E9" />
+        <circle
+          cx={cx}
+          cy={cy}
+          r={isExpanded ? '5' : '4'}
+          fill="#0EA5E9"
+          className="stroke-white dark:stroke-[#111827]"
+          strokeWidth="1.5"
+        />
       </svg>
-      <p className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400 mt-1">
-        Alert Radius: {alertDistanceMi.toFixed(0)} mi
-      </p>
+
+      <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400 mt-1.5">
+        <span>Alert Radius: {alertDistanceMi.toFixed(0)} mi</span>
+        {isExpanded && (
+          <>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-rose-500 inline-block" /> Inside Alert
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-amber-500 inline-block" /> Outer Range
+            </span>
+          </>
+        )}
+      </div>
     </div>
   );
 };

@@ -1248,14 +1248,33 @@ export function buildStormSummary(params: {
     };
   });
 
-  // Merge live WebSocket lightning strikes within interval
-  const activeStrikes = recentStrikes.filter((s) => s.timestampMs >= cutoffMs);
-  for (const s of activeStrikes) {
+  // Merge live WebSocket lightning strikes with historical REST obs_st lightning intervals
+  const liveStrikesInWindow = recentStrikes.filter((s) => s.timestampMs >= cutoffMs);
+  const mergedStrikes: LightningStrikeEvent[] = [...liveStrikesInWindow];
+
+  for (const o of filtered) {
+    if (o.lightningCount > 0 && o.lightningAvgDistanceMi != null && o.lightningAvgDistanceMi > 0) {
+      // Avoid duplicating if a live evt_strike already exists within +/- 65s of this 1-min obs_st bucket
+      const hasMatchingLive = liveStrikesInWindow.some(
+        (s) => Math.abs(s.timestampMs - o.timestampMs) <= 65_000
+      );
+      if (!hasMatchingLive) {
+        mergedStrikes.push({
+          timestampMs: o.timestampMs,
+          distanceMi: o.lightningAvgDistanceMi,
+          energy: 0,
+        });
+      }
+    }
+  }
+
+  mergedStrikes.sort((a, b) => a.timestampMs - b.timestampMs);
+  for (const s of mergedStrikes) {
     if (closestStrikeMi === null || s.distanceMi < closestStrikeMi) {
       closestStrikeMi = s.distanceMi;
     }
   }
-  const totalStrikes = Math.max(lightningStrikeCount, activeStrikes.length);
+  const totalStrikes = Math.max(lightningStrikeCount, mergedStrikes.length);
 
   const rainAccum12HrIn = obs12h.reduce((acc, o) => acc + o.rainIntervalIn, 0);
   const latest = filtered[filtered.length - 1] ?? allObservations24h[allObservations24h.length - 1];
@@ -1362,7 +1381,89 @@ export function buildStormSummary(params: {
     hasConfirmedLightning: totalStrikes > 0 && closestStrikeMi !== null,
     lightningStrikeCount: totalStrikes,
     closestStrikeMi,
-    recentStrikes: activeStrikes,
+    recentStrikes: mergedStrikes,
+  };
+}
+
+export type LightningTrajectoryKind = 'Approaching' | 'Overhead' | 'Departing' | 'Standby';
+
+export interface LightningTrajectoryAnalysis {
+  status: LightningTrajectoryKind;
+  detail: string;
+  deltaMi: number | null;
+}
+
+/**
+ * Classifies lightning storm cell movement from chronological strike distances.
+ */
+export function analyzeLightningTrajectory(
+  strikes: LightningStrikeEvent[],
+  alertDistanceMi = 10
+): LightningTrajectoryAnalysis {
+  if (strikes.length === 0) {
+    return {
+      status: 'Standby',
+      detail: 'No confirmed strikes in active window',
+      deltaMi: null,
+    };
+  }
+
+  const ordered = [...strikes].sort((a, b) => a.timestampMs - b.timestampMs);
+  const latest = ordered[ordered.length - 1];
+
+  if (ordered.length === 1) {
+    if (latest.distanceMi <= Math.min(6, alertDistanceMi)) {
+      return {
+        status: 'Overhead',
+        detail: `Single strike confirmed at ${latest.distanceMi.toFixed(1)} mi`,
+        deltaMi: null,
+      };
+    }
+    return {
+      status: latest.distanceMi <= alertDistanceMi ? 'Approaching' : 'Departing',
+      detail: `Latest strike detected at ${latest.distanceMi.toFixed(1)} mi`,
+      deltaMi: null,
+    };
+  }
+
+  const recentCount = Math.min(3, Math.max(1, Math.floor(ordered.length / 2)));
+  const recentSlice = ordered.slice(-recentCount);
+  const earlierSlice = ordered.slice(0, ordered.length - recentCount);
+
+  const recentAvgMi =
+    recentSlice.reduce((sum, s) => sum + s.distanceMi, 0) / recentSlice.length;
+  const earlierAvgMi =
+    earlierSlice.reduce((sum, s) => sum + s.distanceMi, 0) / earlierSlice.length;
+  const deltaMi = recentAvgMi - earlierAvgMi;
+
+  if (latest.distanceMi <= 5.5 || recentAvgMi <= 6.0) {
+    return {
+      status: 'Overhead',
+      detail: `Active core within ${Math.min(latest.distanceMi, recentAvgMi).toFixed(1)} mi`,
+      deltaMi,
+    };
+  }
+
+  if (deltaMi <= -0.8) {
+    return {
+      status: 'Approaching',
+      detail: `Closing ${Math.abs(deltaMi).toFixed(1)} mi (${earlierAvgMi.toFixed(1)} → ${recentAvgMi.toFixed(1)} mi)`,
+      deltaMi,
+    };
+  }
+
+  if (deltaMi >= 0.8) {
+    return {
+      status: 'Departing',
+      detail: `Receding +${deltaMi.toFixed(1)} mi (${earlierAvgMi.toFixed(1)} → ${recentAvgMi.toFixed(1)} mi)`,
+      deltaMi,
+    };
+  }
+
+  return {
+    status: recentAvgMi <= alertDistanceMi ? 'Overhead' : 'Departing',
+    detail: `Steady range around ${recentAvgMi.toFixed(1)} mi`,
+    deltaMi,
   };
 }
 

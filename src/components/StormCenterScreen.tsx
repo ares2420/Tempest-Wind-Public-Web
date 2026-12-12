@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Bell,
   BellOff,
@@ -24,6 +24,7 @@ import {
 } from '../engine/types';
 import { calibrateRainRate, estimateOpenTerrainWind } from '../engine/calibration';
 import {
+  analyzeLightningTrajectory,
   classifyPrecipitationPhase,
   estimateSkyCover,
   surfaceHazardCompactLabel,
@@ -45,6 +46,7 @@ interface StormCenterScreenProps {
   telemetry: WindTelemetry;
   stormSummary: StormTelemetrySummary;
   isPressureFallWatchActive: boolean;
+  isLoading?: boolean;
   onSelectInterval: (interval: StormInterval) => void;
   onToggleAlerts: (enabled: boolean) => void;
   onUpdateGustThreshold: (thresholdMph: number) => void;
@@ -118,11 +120,14 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
   telemetry,
   stormSummary,
   isPressureFallWatchActive,
+  isLoading = false,
   onSelectInterval,
   onToggleAlerts,
   onUpdateGustThreshold,
   onOpenWindAlerts,
 }) => {
+  const [isRadarExpanded, setIsRadarExpanded] = useState(false);
+
   const {
     windUnit,
     openTerrainTrim,
@@ -135,10 +140,29 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
   } = preferences;
 
   const isConfigured = Boolean(
-    preferences.personalAccessToken.trim() && stationConnection.stationId && stationConnection.deviceId
+    preferences.personalAccessToken.trim() && stationConnection.deviceId
   );
   const isLive = telemetry.isVerifiedLive;
   const uLabel = windUnitLabel(windUnit);
+
+  const lightningTrajectory = useMemo(
+    () => analyzeLightningTrajectory(stormSummary.recentStrikes, lightningAlertDistanceMi),
+    [stormSummary.recentStrikes, lightningAlertDistanceMi]
+  );
+
+  const trajectoryBadgeClass =
+    lightningTrajectory.status === 'Overhead'
+      ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/40'
+      : lightningTrajectory.status === 'Approaching'
+      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40'
+      : lightningTrajectory.status === 'Departing'
+      ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/35'
+      : 'bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700';
+
+  const recentStrikesDesc = useMemo(
+    () => [...stormSummary.recentStrikes].sort((a, b) => b.timestampMs - a.timestampMs),
+    [stormSummary.recentStrikes]
+  );
 
   const phaseAnalysis = useMemo(
     () =>
@@ -252,7 +276,7 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
   const stepGustThreshold = (deltaDisplayUnit: number) => {
     const currentDisplay = Math.round(convertWindFromMph(gustThresholdMph, windUnit));
     const nextDisplay = currentDisplay + deltaDisplayUnit;
-    const nextMph = clamp(Math.round(convertWindToMph(nextDisplay, windUnit)), 10, 75);
+    const nextMph = clamp(Math.round(convertWindToMph(nextDisplay, windUnit)), 5, 60);
     onUpdateGustThreshold(nextMph);
   };
 
@@ -587,7 +611,7 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
             <button
               type="button"
               onClick={() => stepGustThreshold(-1)}
-              disabled={gustThresholdMph <= 10}
+              disabled={gustThresholdMph <= 5}
               aria-label="Decrease peak gust alert threshold"
               className="w-7 h-7 rounded-full flex items-center justify-center bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] text-slate-700 dark:text-slate-200 hover:border-sky-500 disabled:opacity-40 transition-colors cursor-pointer"
             >
@@ -599,7 +623,7 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
             <button
               type="button"
               onClick={() => stepGustThreshold(1)}
-              disabled={gustThresholdMph >= 75}
+              disabled={gustThresholdMph >= 60}
               aria-label="Increase peak gust alert threshold"
               className="w-7 h-7 rounded-full flex items-center justify-center bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] text-slate-700 dark:text-slate-200 hover:border-sky-500 disabled:opacity-40 transition-colors cursor-pointer"
             >
@@ -715,40 +739,208 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
           </div>
         </div>
 
-        {/* Lightning Radar & Log */}
-        <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5">
-          <div className="flex items-center justify-between gap-2 mb-3">
+        {/* Lightning Radar & Log (Expandable + / − Pill) */}
+        <div
+          className={`rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5 transition-all duration-300 ${
+            isRadarExpanded ? 'lg:col-span-2 ring-1 ring-amber-500/25 shadow-sm' : ''
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div className="flex items-center gap-2">
               <CloudLightning className="w-4 h-4 text-amber-500" />
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 Lightning Strike Radar
               </h3>
+              {isRadarExpanded && (
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold border whitespace-nowrap ${trajectoryBadgeClass}`}
+                >
+                  {lightningTrajectory.status}
+                </span>
+              )}
             </div>
-            <span className="font-mono-tabular text-xs font-semibold text-slate-600 dark:text-slate-300">
-              {stormSummary.lightningStrikeCount} strikes
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="font-mono-tabular text-xs font-semibold text-slate-600 dark:text-slate-300">
+                {stormSummary.lightningStrikeCount} strikes
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsRadarExpanded((prev) => !prev)}
+                aria-expanded={isRadarExpanded}
+                aria-label={
+                  isRadarExpanded
+                    ? 'Collapse Lightning Strike Radar'
+                    : 'Expand Lightning Strike Radar'
+                }
+                title={
+                  isRadarExpanded
+                    ? 'Collapse radar to standard size'
+                    : 'Expand radar for range rings, trajectory & strike log'
+                }
+                className={`inline-flex items-center justify-center min-w-[30px] h-7 px-2.5 rounded-full text-sm font-mono font-bold border transition-colors cursor-pointer ${
+                  isRadarExpanded
+                    ? 'bg-slate-900 text-white border-slate-900 dark:bg-sky-400 dark:text-slate-950 dark:border-sky-400 hover:opacity-90'
+                    : 'bg-[#EEF2F7] dark:bg-[#1A2234] border-[#DCE3EE] dark:border-[#1E293B] text-slate-700 dark:text-slate-200 hover:border-sky-500 hover:text-sky-600 dark:hover:text-sky-400'
+                }`}
+              >
+                {isRadarExpanded ? '−' : '+'}
+              </button>
+            </div>
           </div>
 
-          <LightningRadarChart
-            strikes={stormSummary.recentStrikes}
-            alertDistanceMi={lightningAlertDistanceMi}
-            closestStrikeMi={stormSummary.closestStrikeMi}
-          />
+          {!isRadarExpanded ? (
+            <>
+              <LightningRadarChart
+                strikes={stormSummary.recentStrikes}
+                alertDistanceMi={lightningAlertDistanceMi}
+                closestStrikeMi={stormSummary.closestStrikeMi}
+                isExpanded={false}
+              />
 
-          <div className="mt-3 pt-3 border-t border-[#E6ECF5] dark:border-[#1E293B] flex items-center justify-between text-xs font-mono-tabular">
-            <span className="text-slate-500 dark:text-slate-400">Closest Confirmed</span>
-            <span
-              className={
-                lightningTriggered
-                  ? 'font-bold text-rose-600 dark:text-rose-400'
-                  : 'font-semibold text-slate-900 dark:text-slate-100'
-              }
-            >
-              {stormSummary.closestStrikeMi != null
-                ? `${stormSummary.closestStrikeMi.toFixed(1)} mi`
-                : 'None in window'}
-            </span>
-          </div>
+              <div className="mt-3 pt-3 border-t border-[#E6ECF5] dark:border-[#1E293B] flex items-center justify-between text-xs font-mono-tabular">
+                <span className="text-slate-500 dark:text-slate-400">Closest Confirmed</span>
+                <span
+                  className={
+                    lightningTriggered
+                      ? 'font-bold text-rose-600 dark:text-rose-400'
+                      : 'font-semibold text-slate-900 dark:text-slate-100'
+                  }
+                >
+                  {stormSummary.closestStrikeMi != null
+                    ? `${stormSummary.closestStrikeMi.toFixed(1)} mi`
+                    : 'None in window'}
+                </span>
+              </div>
+            </>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-[minmax(320px,420px)_1fr] gap-6 items-start mt-2">
+              <div className="flex flex-col items-center justify-center rounded-2xl bg-[#F4F6FA]/70 dark:bg-[#0B0F17]/60 border border-[#E6ECF5] dark:border-[#1E293B] p-4">
+                <LightningRadarChart
+                  strikes={stormSummary.recentStrikes}
+                  alertDistanceMi={lightningAlertDistanceMi}
+                  closestStrikeMi={stormSummary.closestStrikeMi}
+                  isExpanded
+                />
+              </div>
+
+              <div className="space-y-4 min-w-0">
+                {/* Trajectory & Range Summary */}
+                <div className="rounded-2xl bg-[#F4F6FA] dark:bg-[#0B0F17]/75 border border-[#E6ECF5] dark:border-[#1E293B] p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Strike Trajectory ({stormSummary.interval})
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                        {lightningTrajectory.detail}
+                      </p>
+                    </div>
+                    <span
+                      className={`px-3 py-1 rounded-full text-xs font-semibold border whitespace-nowrap ${trajectoryBadgeClass}`}
+                    >
+                      {lightningTrajectory.status}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <MiniMetric
+                      label="Closest"
+                      value={
+                        stormSummary.closestStrikeMi != null
+                          ? `${stormSummary.closestStrikeMi.toFixed(1)} mi`
+                          : 'None'
+                      }
+                      accent={
+                        lightningTriggered
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                      }
+                    />
+                    <MiniMetric
+                      label="Window Strikes"
+                      value={String(stormSummary.lightningStrikeCount)}
+                    />
+                    <MiniMetric
+                      label="Alert Ring"
+                      value={`${lightningAlertDistanceMi.toFixed(0)} mi`}
+                      accent="text-rose-600 dark:text-rose-400"
+                    />
+                  </div>
+                </div>
+
+                {/* Recent Strike Log Table */}
+                <div className="rounded-2xl border border-[#E6ECF5] dark:border-[#1E293B] overflow-hidden">
+                  <div className="px-3.5 py-2.5 bg-[#F4F6FA] dark:bg-[#0B0F17]/80 border-b border-[#E6ECF5] dark:border-[#1E293B] flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                      Recent Strike Log ({stormSummary.interval})
+                    </span>
+                    <span className="text-[10.5px] font-mono text-slate-500 dark:text-slate-400">
+                      {recentStrikesDesc.length} recorded{' '}
+                      {recentStrikesDesc.length === 1 ? 'event' : 'events'}
+                    </span>
+                  </div>
+
+                  {recentStrikesDesc.length === 0 ? (
+                    <div className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400 bg-white dark:bg-[#111827]">
+                      No confirmed lightning strikes logged in the {stormSummary.interval} window.
+                    </div>
+                  ) : (
+                    <div className="max-h-[260px] overflow-y-auto bg-white dark:bg-[#111827]">
+                      <table className="w-full text-left border-collapse text-xs font-mono-tabular">
+                        <thead className="sticky top-0 bg-[#F8FAFC] dark:bg-[#0F172A] border-b border-[#E6ECF5] dark:border-[#1E293B] text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          <tr>
+                            <th className="py-2 px-3.5 font-semibold">Timestamp</th>
+                            <th className="py-2 px-3 font-semibold text-right">Distance</th>
+                            <th className="py-2 px-3.5 font-semibold text-right">Energy</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E6ECF5] dark:divide-[#1E293B]">
+                          {recentStrikesDesc.map((strike, idx) => {
+                            const insideAlert = strike.distanceMi <= lightningAlertDistanceMi;
+                            return (
+                              <tr
+                                key={`${strike.timestampMs}_${idx}`}
+                                className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
+                              >
+                                <td className="py-2 px-3.5 text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                                  <span className="inline-flex items-center gap-2">
+                                    <span
+                                      className={`w-2 h-2 rounded-full shrink-0 ${
+                                        insideAlert ? 'bg-rose-500' : 'bg-amber-500'
+                                      }`}
+                                    />
+                                    {new Date(strike.timestampMs).toLocaleString([], {
+                                      month: 'short',
+                                      day: 'numeric',
+                                      hour: 'numeric',
+                                      minute: '2-digit',
+                                      second: '2-digit',
+                                    })}
+                                  </span>
+                                </td>
+                                <td
+                                  className={`py-2 px-3 text-right font-semibold whitespace-nowrap ${
+                                    insideAlert
+                                      ? 'text-rose-600 dark:text-rose-400'
+                                      : 'text-slate-800 dark:text-slate-200'
+                                  }`}
+                                >
+                                  {strike.distanceMi.toFixed(1)} mi
+                                </td>
+                                <td className="py-2 px-3.5 text-right text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                                  {strike.energy > 0 ? strike.energy.toLocaleString() : 'obs_st'}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -759,10 +951,12 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
           unit={windUnit}
           thresholdMph={gustThresholdMph}
           title={`Storm Wind Trace (${stormSummary.interval})`}
+          isLoading={isLoading}
         />
         <PressureDewPointChart
           points={stormSummary.windPoints}
           title={`Barometric Pressure & Dew Point (${stormSummary.interval})`}
+          isLoading={isLoading}
         />
       </div>
 

@@ -26,6 +26,7 @@ import {
   WindHistoryChart,
 } from './TelemetryCharts';
 import { WindRoseCard } from './WindRoseCard';
+import { aggregateHistoryPoints } from '../services/weatherFlow';
 
 interface HistoryScreenProps {
   preferences: TempestPreferences;
@@ -105,6 +106,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
   onOpenSettings,
 }) => {
   const [show10m, setShow10m] = useState(preferences.isCompass10mMode);
+  const [isWindChartExpanded, setIsWindChartExpanded] = useState(false);
   const [startInput, setStartInput] = useState<string>(() =>
     toLocalDateTimeInputValue(customStartMs)
   );
@@ -138,6 +140,12 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
     if (!show10m) return rawPoints;
     return adjustHistoryPointsForOpenTerrain(rawPoints, openTerrainTrim, siteCalibration, true);
   }, [rawPoints, show10m, openTerrainTrim, siteCalibration]);
+
+  // Higher-resolution dataset for expanded Daily Wind Trends inspection (~4x finer buckets)
+  const expandedWindPoints = useMemo(
+    () => aggregateHistoryPoints(displayedRawPoints, 96),
+    [displayedRawPoints]
+  );
 
   const rawSummary = useMemo(() => {
     if (rawPoints.length === 0) {
@@ -473,20 +481,32 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
         />
       </div>
 
-      {/* Main Wind Trend Chart */}
+      {/* Main Daily Wind Trends Chart with + / − Full-Width Expansion */}
       <WindHistoryChart
         points={displayedChartPoints}
+        expandedPoints={expandedWindPoints}
         unit={windUnit}
         thresholdMph={gustThresholdMph}
-        title={`Wind Speed, Gusts & Lulls (${rangeDisplayLabel} · ${show10m ? '10m Open Terrain Est' : 'Raw Sensor'})`}
+        title={`Daily Wind Trends (${rangeDisplayLabel} · ${show10m ? '10m Open Terrain Est' : 'Raw Sensor'})`}
+        expandable
+        isExpanded={isWindChartExpanded}
+        onToggleExpand={() => setIsWindChartExpanded((prev) => !prev)}
+        isLoading={isLoading}
+        headerControls={
+          <div className="flex items-center gap-1.5">
+            <CompassScalePillToggle is10mMode={show10m} onSelect10mMode={setShow10m} />
+            <UnitPillToggle selectedUnit={windUnit} onSelectUnit={onSelectUnit} />
+          </div>
+        }
       />
 
       {/* Pressure & Dew Point + Rain Charts */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-        <PressureDewPointChart points={displayedChartPoints} />
+        <PressureDewPointChart points={displayedChartPoints} isLoading={isLoading} />
         <RainAccumulationChart
           points={displayedChartPoints}
           rainCalibrationTrim={rainCalibrationTrim}
+          isLoading={isLoading}
         />
       </div>
 

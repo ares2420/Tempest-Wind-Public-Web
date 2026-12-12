@@ -896,10 +896,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </div>
               <input
                 type="range"
-                min={10}
-                max={75}
+                min={5}
+                max={60}
                 step={1}
-                value={preferences.gustThresholdMph}
+                value={Math.max(5, Math.min(60, Math.round(preferences.gustThresholdMph)))}
                 onChange={(e) =>
                   onUpdatePreferences((prev) => ({
                     ...prev,
