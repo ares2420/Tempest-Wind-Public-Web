@@ -137,37 +137,7 @@ async function startServer() {
     }
   });
 
-  // WeatherFlow Station Observation Proxy
-  app.get('/api/weatherflow/observations/station/:stationId', async (req, res) => {
-    const token = extractToken(req);
-    if (!token) {
-      res.status(400).json({ error: 'Missing or invalid WeatherFlow Personal Access Token.' });
-      return;
-    }
-    const stationId = parsePositiveInt(req.params.stationId);
-    if (!stationId) {
-      res.status(400).json({ error: 'Invalid stationId parameter.' });
-      return;
-    }
-    try {
-      const url = `${WEATHERFLOW_BASE}/observations/station/${stationId}?token=${encodeURIComponent(token)}`;
-      const { status, data } = await fetchJsonUpstream(url);
-      if (status < 200 || status >= 300) {
-        res.status(status).json({ error: extractUpstreamErrorMessage(data, status) });
-        return;
-      }
-      res.status(status).json(data);
-    } catch (err) {
-      const isTimeout = err instanceof Error && err.name === 'AbortError';
-      res.status(isTimeout ? 504 : 502).json({
-        error: isTimeout
-          ? 'WeatherFlow station observation request timed out.'
-          : 'Unable to reach WeatherFlow REST API.',
-      });
-    }
-  });
-
-  // WeatherFlow Device Historical Observations Proxy
+  // WeatherFlow Device Historical Observations Proxy (raw obs_st hardware registers only)
   app.get('/api/weatherflow/observations/device/:deviceId', async (req, res) => {
     const token = extractToken(req);
     if (!token) {

@@ -12,6 +12,7 @@ export enum HistoryRange {
   HOURS_24 = '24h',
   DAYS_7 = '7d',
   DAYS_30 = '30d',
+  CUSTOM = 'Custom',
 }
 
 export enum StormInterval {
@@ -238,6 +239,10 @@ export interface HistoryPoint {
   calibratedRainBaseIn: number;
   pressureInHg: number | null;
   dewPointF: number | null;
+  airTempF?: number | null;
+  relativeHumidityPct?: number | null;
+  stationPressureMb?: number | null;
+  solarRadiationWm2?: number | null;
 }
 
 export interface StormObservation {
@@ -255,6 +260,8 @@ export interface StormObservation {
   deltaTF: number | null;
   solarRadiationWm2: number | null;
   illuminanceLux: number | null;
+  uvIndex?: number | null;
+  batteryVolts?: number | null;
   rainIntervalIn: number;
   rainRateInHr: number;
   lightningCount: number;

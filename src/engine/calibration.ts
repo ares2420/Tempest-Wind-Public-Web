@@ -593,6 +593,7 @@ export function adjustHistoryPointsForOpenTerrain(
       directionsAlreadyCorrected
     );
     return {
+      ...pt,
       timestampMs: pt.timestampMs,
       avgMph: est.estSustainedMph,
       lullMph: Math.min(pt.lullMph * est.effectiveMultiplier, est.estSustainedMph),

@@ -202,11 +202,14 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
                 label="Dew Pt (Δ1h)"
                 value={
                   telemetry.isVerifiedLive
-                    ? `${telemetry.dewPointF.toFixed(1)}° (${stormSummary.dewPointDelta1HrF >= 0 ? '+' : ''}${stormSummary.dewPointDelta1HrF.toFixed(1)}°)`
+                    ? `${telemetry.dewPointF.toFixed(1)}°F (${stormSummary.dewPointDelta1HrF >= 0 ? '+' : ''}${stormSummary.dewPointDelta1HrF.toFixed(1)}°F)`
                     : '—'
                 }
               />
-              <MiniMetric label="Cloud Base" value={phaseAnalysis.cloudBaseFt != null ? `~${phaseAnalysis.cloudBaseFt} ft` : '—'} />
+              <MiniMetric
+                label="LCL Cloud Base"
+                value={phaseAnalysis.cloudBaseFt != null ? `~${phaseAnalysis.cloudBaseFt.toLocaleString()} ft` : '—'}
+              />
             </div>
           </div>
 

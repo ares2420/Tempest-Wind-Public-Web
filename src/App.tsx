@@ -79,6 +79,8 @@ export default function App() {
 
   // Historical Charts state
   const [historyRange, setHistoryRange] = useState<HistoryRange>(HistoryRange.HOURS_24);
+  const [customStartMs, setCustomStartMs] = useState<number>(() => Date.now() - 48 * 3600_000);
+  const [customEndMs, setCustomEndMs] = useState<number>(() => Date.now());
   const [historyChartPoints, setHistoryChartPoints] = useState<HistoryPoint[]>([]);
   const [historyRawPoints, setHistoryRawPoints] = useState<HistoryPoint[]>([]);
   const [isHistoryLoading, setIsHistoryLoading] = useState(false);
@@ -166,13 +168,19 @@ export default function App() {
   const token = sanitizePersonalAccessToken(preferences.personalAccessToken);
   const stationId = preferences.stationConnection.stationId;
   const deviceId = preferences.stationConnection.deviceId;
+  const elevationMeters = preferences.stationConnection.elevationMeters;
   const isConfigured = Boolean(token && stationId && deviceId);
 
-  // Hydrate initial REST station conditions + 24h obs_st + connect live WebSocket
+  // Keep raw barometer sea-level reduction synchronized with discovered station elevation
+  useEffect(() => {
+    weatherFlowClient.setStationElevationMeters(elevationMeters);
+  }, [elevationMeters]);
+
+  // Hydrate initial 24h raw device obs_st observations + connect live WebSocket (zero NearCast / station endpoints)
   useEffect(() => {
     if (!isConfigured || !stationId || !deviceId) {
       setStreamStatus({ kind: 'unconfigured' });
-      weatherFlowClient.resetSeaLevelPressureCalibration();
+      weatherFlowClient.resetStationCalibration();
       return;
     }
 
@@ -180,33 +188,13 @@ export default function App() {
     setStreamStatus({ kind: 'connecting' });
     setIsStormLoading(true);
 
-    const hydrateStationAnd24h = async () => {
+    const hydrateDevice24h = async () => {
       try {
-        const latest = await weatherFlowClient.fetchLatestStationTelemetry({
-          token,
-          stationId,
-          fallbackStationName: prefsRef.current.stationConnection.stationName,
-          siteCalibration: prefsRef.current.siteCalibration,
-          openTerrainTrim: prefsRef.current.openTerrainTrim,
-        });
-        if (!cancelled && latest) {
-          setTelemetry(latest);
-          setLiveTick({
-            speedMph: latest.windSpeedMph,
-            gustMph: latest.windGustMph,
-            lullMph: latest.windLullMph,
-            avg1mMph: latest.windAvg1mMph,
-            directionDeg: latest.windDirectionDeg,
-            beaufortDescription: beaufortDescriptionForMph(latest.windSpeedMph),
-            lastUpdatedMs: latest.lastUpdatedMs,
-          });
-        }
-
         const obs24 = await weatherFlowClient.fetchStormWindowObservations({
           token,
           hours: 24,
           deviceId,
-          stationId,
+          elevationMeters: prefsRef.current.stationConnection.elevationMeters,
           siteCalibration: prefsRef.current.siteCalibration,
         });
         if (!cancelled) {
@@ -220,6 +208,81 @@ export default function App() {
               directionDeg: o.directionDeg,
             }))
           );
+
+          const latestObs = obs24[obs24.length - 1];
+          if (latestObs) {
+            const p = prefsRef.current;
+            const airTempF = latestObs.airTempF ?? 65.0;
+            const humidityPct = latestObs.relativeHumidityPct ?? 50;
+            const dewPointF = latestObs.dewPointF ?? calculateDewPointF(airTempF, humidityPct);
+            const wetBulbTempF =
+              latestObs.wetBulbTempF ??
+              calculateWetBulbTempF(airTempF, humidityPct, latestObs.stationPressureMb);
+            const deltaTF = latestObs.deltaTF ?? calculateDeltaTF(airTempF, wetBulbTempF);
+            const solarWm2 = latestObs.solarRadiationWm2 ?? 0;
+
+            const estOpen = estimateOpenTerrainWind(
+              latestObs.avgMph,
+              latestObs.gustMph,
+              latestObs.directionDeg,
+              p.openTerrainTrim,
+              p.siteCalibration,
+              true
+            ).estSustainedMph;
+
+            const feelsLikeF = calculateThermalComfortIndex({
+              airTempF,
+              windSpeedMph: latestObs.avgMph,
+              relativeHumidityPct: humidityPct,
+              openTerrainWindMph: estOpen,
+              solarRadiationWm2: solarWm2,
+            }).indexTempF;
+
+            // Compute 3-hour barometric trend strictly from raw obs_st[6]
+            const threeHrCutoff = latestObs.timestampMs - 3 * 3600_000;
+            const ref3h = obs24.find((o) => o.timestampMs >= threeHrCutoff - 15 * 60_000 && o.pressureInHg > 20);
+            const pDelta = ref3h ? latestObs.pressureInHg - ref3h.pressureInHg : 0;
+            const pressureTrend = pDelta <= -0.04 ? 'falling' : pDelta >= 0.04 ? 'rising' : 'steady';
+
+            setTelemetry((prev) => ({
+              ...prev,
+              stationName: p.stationConnection.stationName || prev.stationName,
+              windSpeedMph: latestObs.avgMph,
+              windGustMph: latestObs.gustMph,
+              windLullMph: latestObs.lullMph,
+              windAvg1mMph: latestObs.avgMph,
+              windDirectionDeg: latestObs.directionDeg,
+              airTempF,
+              feelsLikeF,
+              dewPointF,
+              relativeHumidityPct: humidityPct,
+              stationPressureMb: latestObs.stationPressureMb,
+              wetBulbTempF,
+              deltaTF,
+              pressureInHg: latestObs.pressureInHg,
+              pressureTrend,
+              uvIndex: latestObs.uvIndex ?? prev.uvIndex,
+              solarRadiationWm2: solarWm2,
+              illuminanceLux: latestObs.illuminanceLux ?? 0,
+              batteryVolts: latestObs.batteryVolts ?? prev.batteryVolts,
+              lastUpdatedMs: latestObs.timestampMs,
+              isVerifiedLive: true,
+            }));
+
+            setLiveTick((prev) =>
+              prev.lastUpdatedMs >= latestObs.timestampMs
+                ? prev
+                : {
+                    speedMph: latestObs.avgMph,
+                    gustMph: latestObs.gustMph,
+                    lullMph: latestObs.lullMph,
+                    avg1mMph: latestObs.avgMph,
+                    directionDeg: latestObs.directionDeg,
+                    beaufortDescription: beaufortDescriptionForMph(latestObs.avgMph),
+                    lastUpdatedMs: latestObs.timestampMs,
+                  }
+            );
+          }
         }
       } catch (err) {
         if (!cancelled) {
@@ -233,8 +296,8 @@ export default function App() {
       }
     };
 
-    hydrateStationAnd24h();
-    const pollInterval = setInterval(hydrateStationAnd24h, 5 * 60_000);
+    hydrateDevice24h();
+    const pollInterval = setInterval(hydrateDevice24h, 5 * 60_000);
 
     const handleSocketEvent = (event: WeatherFlowSocketEvent) => {
       if (cancelled) return;
@@ -440,33 +503,60 @@ export default function App() {
     };
   }, [isConfigured, token, stationId, deviceId, pushAlert]);
 
-  // Fetch Historical Charts whenever range or tab changes
-  const fetchHistory = useCallback(async () => {
-    if (!isConfigured || !deviceId) return;
-    setIsHistoryLoading(true);
-    setHistoryError(null);
-    try {
-      const res = await weatherFlowClient.fetchDeviceHistory({
-        token,
-        range: historyRange,
-        deviceId,
-        stationId,
-        siteCalibration: prefsRef.current.siteCalibration,
-      });
-      setHistoryChartPoints(res.chartPoints);
-      setHistoryRawPoints(res.rawPoints);
-    } catch (err) {
-      setHistoryError(extractReadableErrorMessage(err));
-    } finally {
-      setIsHistoryLoading(false);
-    }
-  }, [isConfigured, token, deviceId, stationId, historyRange]);
+  // Fetch Historical Charts whenever preset range changes or custom range is applied
+  const fetchHistory = useCallback(
+    async (override?: { range?: HistoryRange; startMs?: number; endMs?: number }) => {
+      if (!isConfigured || !deviceId) return;
+      const targetRange = override?.range ?? historyRange;
+      const targetStartMs = override?.startMs ?? customStartMs;
+      const targetEndMs = override?.endMs ?? customEndMs;
+
+      setIsHistoryLoading(true);
+      setHistoryError(null);
+      try {
+        const res =
+          targetRange === HistoryRange.CUSTOM
+            ? await weatherFlowClient.fetchDeviceHistoryWindow({
+                token,
+                startEpochSec: Math.floor(targetStartMs / 1000),
+                endEpochSec: Math.floor(targetEndMs / 1000),
+                deviceId,
+                elevationMeters: prefsRef.current.stationConnection.elevationMeters,
+                siteCalibration: prefsRef.current.siteCalibration,
+              })
+            : await weatherFlowClient.fetchDeviceHistory({
+                token,
+                range: targetRange,
+                deviceId,
+                elevationMeters: prefsRef.current.stationConnection.elevationMeters,
+                siteCalibration: prefsRef.current.siteCalibration,
+              });
+        setHistoryChartPoints(res.chartPoints);
+        setHistoryRawPoints(res.rawPoints);
+      } catch (err) {
+        setHistoryError(extractReadableErrorMessage(err));
+      } finally {
+        setIsHistoryLoading(false);
+      }
+    },
+    [isConfigured, token, deviceId, stationId, historyRange, customStartMs, customEndMs]
+  );
 
   useEffect(() => {
-    if (activeTab === 'history' && isConfigured) {
-      fetchHistory();
+    if (activeTab === 'history' && isConfigured && historyRange !== HistoryRange.CUSTOM) {
+      fetchHistory({ range: historyRange });
     }
-  }, [activeTab, isConfigured, fetchHistory]);
+  }, [activeTab, isConfigured, historyRange, fetchHistory]);
+
+  const handleApplyCustomHistoryRange = useCallback(
+    (startMs: number, endMs: number) => {
+      setCustomStartMs(startMs);
+      setCustomEndMs(endMs);
+      setHistoryRange(HistoryRange.CUSTOM);
+      fetchHistory({ range: HistoryRange.CUSTOM, startMs, endMs });
+    },
+    [fetchHistory]
+  );
 
   // Derived Storm Summary, Rolling Wind Rose Points, and 24h Distribution Analytics
   const stormSummary = useMemo(
@@ -740,12 +830,15 @@ export default function App() {
           <HistoryScreen
             preferences={preferences}
             activeRange={historyRange}
+            customStartMs={customStartMs}
+            customEndMs={customEndMs}
             chartPoints={historyChartPoints}
             rawPoints={historyRawPoints}
             isLoading={isHistoryLoading}
             error={historyError}
             onSelectRange={setHistoryRange}
-            onRefresh={fetchHistory}
+            onApplyCustomRange={handleApplyCustomHistoryRange}
+            onRefresh={() => fetchHistory()}
             onSelectUnit={(unit: WindUnit) =>
               updatePreferences((prev) => ({ ...prev, windUnit: unit }))
             }

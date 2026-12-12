@@ -611,7 +611,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
 
             {/* 4-Column Live Input Telemetry Breakdown */}
             <div className="grid grid-cols-4 gap-1 mt-3 text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
-              <span>Air {isLiveData ? `${telemetry.airTempF.toFixed(1)}°` : '—'}</span>
+              <span>Air {isLiveData ? `${telemetry.airTempF.toFixed(1)}°F` : '—'}</span>
               <span>
                 Wind{' '}
                 {isLiveData
@@ -640,7 +640,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
               subtitle={
                 isLiveData
                   ? `${telemetry.pressureTrend.charAt(0).toUpperCase() + telemetry.pressureTrend.slice(1)} · ${airDensityKgM3.toFixed(2)} kg/m³`
-                  : 'Sea-level calibrated'
+                  : 'Raw hardware (inHg)'
               }
             />
             <SensorTile

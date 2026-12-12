@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Calendar, Download, RefreshCw } from 'lucide-react';
 import {
   HistoryPoint,
   HistoryRange,
@@ -10,8 +10,15 @@ import {
 import {
   adjustHistoryPointsForOpenTerrain,
   computeHistoryOpenTerrainSummary,
+  estimateOpenTerrainWind,
 } from '../engine/calibration';
-import { formatWindValue, windUnitLabel } from '../engine/units';
+import {
+  convertWindFromMph,
+  degreesToCardinal,
+  formatWindValue,
+  mbToInHg,
+  windUnitLabel,
+} from '../engine/units';
 import { CompassScalePillToggle, UnitPillToggle } from './SegmentedControls';
 import {
   PressureDewPointChart,
@@ -23,33 +30,103 @@ import { WindRoseCard } from './WindRoseCard';
 interface HistoryScreenProps {
   preferences: TempestPreferences;
   activeRange: HistoryRange;
+  customStartMs: number;
+  customEndMs: number;
   chartPoints: HistoryPoint[];
   rawPoints: HistoryPoint[];
   isLoading: boolean;
   error: string | null;
   onSelectRange: (range: HistoryRange) => void;
+  onApplyCustomRange: (startMs: number, endMs: number) => void;
   onRefresh: () => void;
   onSelectUnit: (unit: WindUnit) => void;
   onOpenSettings: () => void;
 }
 
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function toLocalDateTimeInputValue(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function formatLocalCsvTimestamp(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
+function formatDateSlug(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function formatShortWindowLabel(startMs: number, endMs: number): string {
+  const opts: Intl.DateTimeFormatOptions = {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  };
+  return `${new Date(startMs).toLocaleString([], opts)} – ${new Date(endMs).toLocaleString([], opts)}`;
+}
+
+function csvEscape(val: string | number): string {
+  const str = String(val);
+  if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function slugifyStationName(name: string): string {
+  const cleaned = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return cleaned || 'tempest';
+}
+
 export const HistoryScreen: React.FC<HistoryScreenProps> = ({
   preferences,
   activeRange,
+  customStartMs,
+  customEndMs,
   chartPoints,
   rawPoints,
   isLoading,
   error,
   onSelectRange,
+  onApplyCustomRange,
   onRefresh,
   onSelectUnit,
   onOpenSettings,
 }) => {
   const [show10m, setShow10m] = useState(preferences.isCompass10mMode);
-  const { windUnit, openTerrainTrim, rainCalibrationTrim, gustThresholdMph, siteCalibration } =
-    preferences;
+  const [startInput, setStartInput] = useState<string>(() =>
+    toLocalDateTimeInputValue(customStartMs)
+  );
+  const [endInput, setEndInput] = useState<string>(() => toLocalDateTimeInputValue(customEndMs));
+  const [rangeValidationError, setRangeValidationError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setStartInput(toLocalDateTimeInputValue(customStartMs));
+    setEndInput(toLocalDateTimeInputValue(customEndMs));
+  }, [customStartMs, customEndMs]);
+
+  const {
+    windUnit,
+    openTerrainTrim,
+    rainCalibrationTrim,
+    gustThresholdMph,
+    siteCalibration,
+    stationConnection,
+  } = preferences;
+
   const isConfigured = Boolean(
-    preferences.personalAccessToken.trim() && preferences.stationConnection.deviceId
+    preferences.personalAccessToken.trim() && stationConnection.deviceId
   );
 
   const displayedChartPoints = useMemo(() => {
@@ -90,6 +167,133 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
   );
 
   const uLabel = windUnitLabel(windUnit);
+  const rangeDisplayLabel =
+    activeRange === HistoryRange.CUSTOM
+      ? formatShortWindowLabel(customStartMs, customEndMs)
+      : activeRange;
+
+  const handleApplyCustom = () => {
+    setRangeValidationError(null);
+    const parsedStart = new Date(startInput).getTime();
+    const parsedEnd = new Date(endInput).getTime();
+    if (!Number.isFinite(parsedStart) || !Number.isFinite(parsedEnd)) {
+      setRangeValidationError('Please enter valid Start and End dates/times.');
+      return;
+    }
+    if (parsedEnd <= parsedStart) {
+      setRangeValidationError('End Date/Time must be later than Start Date/Time.');
+      return;
+    }
+    const maxSpanMs = 365 * 24 * 3600_000;
+    if (parsedEnd - parsedStart > maxSpanMs) {
+      setRangeValidationError('Custom date range cannot exceed 365 days.');
+      return;
+    }
+    onApplyCustomRange(parsedStart, parsedEnd);
+  };
+
+  const handleExportCsv = () => {
+    if (rawPoints.length === 0) return;
+
+    const headers = [
+      'Timestamp (Local)',
+      `Raw Wind Avg (${uLabel})`,
+      `Raw Wind Gust (${uLabel})`,
+      `Raw Wind Lull (${uLabel})`,
+      `10m Adjusted Wind Avg (${uLabel})`,
+      `10m Adjusted Wind Gust (${uLabel})`,
+      'Wind Direction (deg)',
+      'Cardinal Direction',
+      'Raw Rain (in)',
+      'Calibrated Rain (in)',
+      'Temperature (°F)',
+      'Relative Humidity (%)',
+      'Station Pressure (inHg)',
+      'Solar Radiation (W/m²)',
+    ];
+
+    const lines: string[] = [headers.map(csvEscape).join(',')];
+
+    for (const pt of rawPoints) {
+      const est = estimateOpenTerrainWind(
+        pt.avgMph,
+        pt.gustMph,
+        pt.directionDeg,
+        openTerrainTrim,
+        siteCalibration,
+        true
+      );
+      const rawAvg = convertWindFromMph(pt.avgMph, windUnit).toFixed(2);
+      const rawGust = convertWindFromMph(pt.gustMph, windUnit).toFixed(2);
+      const rawLull = convertWindFromMph(pt.lullMph, windUnit).toFixed(2);
+      const adjAvg = convertWindFromMph(est.estSustainedMph, windUnit).toFixed(2);
+      const adjGust = convertWindFromMph(est.estPeakGustMph, windUnit).toFixed(2);
+      const dirDeg = Math.round(pt.directionDeg);
+      const cardinal = degreesToCardinal(dirDeg);
+      const rawRain = pt.rawRainIn.toFixed(4);
+      const calRain = (pt.calibratedRainBaseIn * rainCalibrationTrim).toFixed(4);
+      const temp = pt.airTempF != null && Number.isFinite(pt.airTempF) ? pt.airTempF.toFixed(1) : '';
+      const rh =
+        pt.relativeHumidityPct != null && Number.isFinite(pt.relativeHumidityPct)
+          ? String(Math.round(pt.relativeHumidityPct))
+          : '';
+      const stPressInHg =
+        pt.stationPressureMb != null && Number.isFinite(pt.stationPressureMb)
+          ? mbToInHg(pt.stationPressureMb).toFixed(2)
+          : pt.pressureInHg != null && Number.isFinite(pt.pressureInHg)
+          ? pt.pressureInHg.toFixed(2)
+          : '';
+      const solar =
+        pt.solarRadiationWm2 != null && Number.isFinite(pt.solarRadiationWm2)
+          ? String(Math.round(pt.solarRadiationWm2))
+          : '';
+
+      lines.push(
+        [
+          formatLocalCsvTimestamp(pt.timestampMs),
+          rawAvg,
+          rawGust,
+          rawLull,
+          adjAvg,
+          adjGust,
+          dirDeg,
+          cardinal,
+          rawRain,
+          calRain,
+          temp,
+          rh,
+          stPressInHg,
+          solar,
+        ]
+          .map(csvEscape)
+          .join(',')
+      );
+    }
+
+    const stationSlug = slugifyStationName(stationConnection.stationName);
+    const dateTag =
+      activeRange === HistoryRange.CUSTOM
+        ? `${formatDateSlug(customStartMs)}-to-${formatDateSlug(customEndMs)}`
+        : `${activeRange}-${formatDateSlug(Date.now())}`;
+    const filename = `${stationSlug}-history-${dateTag}.csv`;
+
+    const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const rangeOptions: HistoryRange[] = [
+    HistoryRange.HOURS_24,
+    HistoryRange.DAYS_7,
+    HistoryRange.DAYS_30,
+    HistoryRange.CUSTOM,
+  ];
 
   return (
     <div className="space-y-4">
@@ -106,11 +310,14 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex p-0.5 rounded-full bg-[#EEF2F7] dark:bg-[#1A2234] border border-[#DCE3EE] dark:border-[#1E293B]">
-            {[HistoryRange.HOURS_24, HistoryRange.DAYS_7, HistoryRange.DAYS_30].map((r) => (
+            {rangeOptions.map((r) => (
               <button
                 key={r}
                 type="button"
-                onClick={() => onSelectRange(r)}
+                onClick={() => {
+                  setRangeValidationError(null);
+                  onSelectRange(r);
+                }}
                 className={`px-3 py-1 rounded-full text-xs font-mono font-bold transition-colors cursor-pointer ${
                   activeRange === r
                     ? 'bg-slate-900 text-white dark:bg-sky-400 dark:text-slate-950'
@@ -134,13 +341,82 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
             Refresh
           </button>
+
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={rawPoints.length === 0 || isLoading}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-slate-900 text-white dark:bg-sky-400 dark:text-slate-950 hover:opacity-90 disabled:opacity-45 transition-opacity cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Export CSV
+          </button>
         </div>
       </div>
+
+      {/* Compact Custom Date Range Selector Bar */}
+      {activeRange === HistoryRange.CUSTOM && (
+        <div className="rounded-2xl bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] px-4 py-3">
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 self-center mr-1">
+              <Calendar className="w-4 h-4 text-sky-500 shrink-0" />
+              <span>Custom Window</span>
+            </div>
+
+            <label className="flex flex-col gap-1 min-w-[180px] flex-1 sm:flex-initial">
+              <span className="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Start Date/Time
+              </span>
+              <input
+                type="datetime-local"
+                value={startInput}
+                onChange={(e) => {
+                  setStartInput(e.target.value);
+                  setRangeValidationError(null);
+                }}
+                className="rounded-lg bg-[#F4F6FA] dark:bg-[#0B0F17] border border-[#DCE3EE] dark:border-[#1E293B] px-2.5 py-1.5 text-xs font-mono-tabular text-slate-900 dark:text-slate-100 focus:outline-none focus:border-sky-500"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1 min-w-[180px] flex-1 sm:flex-initial">
+              <span className="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                End Date/Time
+              </span>
+              <input
+                type="datetime-local"
+                value={endInput}
+                onChange={(e) => {
+                  setEndInput(e.target.value);
+                  setRangeValidationError(null);
+                }}
+                className="rounded-lg bg-[#F4F6FA] dark:bg-[#0B0F17] border border-[#DCE3EE] dark:border-[#1E293B] px-2.5 py-1.5 text-xs font-mono-tabular text-slate-900 dark:text-slate-100 focus:outline-none focus:border-sky-500"
+              />
+            </label>
+
+            <button
+              type="button"
+              onClick={handleApplyCustom}
+              disabled={!isConfigured || isLoading}
+              className="px-4 py-1.5 h-[34px] rounded-lg text-xs font-semibold bg-sky-600 text-white hover:bg-sky-700 dark:bg-sky-400 dark:text-slate-950 dark:hover:bg-sky-300 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {isLoading ? 'Loading…' : 'Apply Range'}
+            </button>
+          </div>
+
+          {rangeValidationError ? (
+            <p className="text-xs text-rose-600 dark:text-rose-400 mt-2">{rangeValidationError}</p>
+          ) : (
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2">
+              Spans longer than 5 days automatically chunk WeatherFlow API queries and merge observations chronologically.
+            </p>
+          )}
+        </div>
+      )}
 
       {!isConfigured && (
         <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-amber-950 dark:text-amber-100">
-            Configure your WeatherFlow Personal Access Token in Settings to query 24h, 7d, and 30d device history.
+            Configure your WeatherFlow Personal Access Token in Settings to query 24h, 7d, 30d, and custom date ranges.
           </p>
           <button
             type="button"
@@ -170,7 +446,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
           sub={
             rawPoints.length > 0 && show10m
               ? `${openSummary.peakGustDeltaVsRawMph >= 0 ? '+' : ''}${formatWindValue(openSummary.peakGustDeltaVsRawMph, windUnit)} ${uLabel} vs raw`
-              : `${activeRange} window`
+              : `${rangeDisplayLabel}`
           }
           accent="text-amber-600 dark:text-amber-400"
         />
@@ -181,7 +457,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
               ? `${formatWindValue(show10m ? openSummary.estAvgWindMph : rawSummary.avgMph, windUnit)} ${uLabel}`
               : '—'
           }
-          sub={rawPoints.length > 0 ? `${rawPoints.length} obs buckets` : 'No data yet'}
+          sub={rawPoints.length > 0 ? `${rawPoints.length.toLocaleString()} observations` : 'No data yet'}
           accent="text-sky-600 dark:text-sky-400"
         />
         <KpiCard
@@ -202,7 +478,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
         points={displayedChartPoints}
         unit={windUnit}
         thresholdMph={gustThresholdMph}
-        title={`Wind Speed, Gusts & Lulls (${activeRange} · ${show10m ? '10m Open Terrain Est' : 'Raw Sensor'})`}
+        title={`Wind Speed, Gusts & Lulls (${rangeDisplayLabel} · ${show10m ? '10m Open Terrain Est' : 'Raw Sensor'})`}
       />
 
       {/* Pressure & Dew Point + Rain Charts */}
@@ -218,7 +494,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
       <WindRoseCard
         points={displayedRawPoints}
         unit={windUnit}
-        title={`Historical Wind Rose (${activeRange})`}
+        title={`Historical Wind Rose (${rangeDisplayLabel})`}
         windowSubtitle={`${show10m ? '10m Open-Terrain Estimated' : 'Raw Sensor'} peak gust bearings`}
         metric={WindRoseMetric.GUST}
         isLoading={isLoading}
@@ -242,6 +518,6 @@ const KpiCard: React.FC<{
     >
       {value}
     </div>
-    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{sub}</div>
+    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">{sub}</div>
   </div>
 );

@@ -5,17 +5,14 @@ import {
   SiteCalibrationConfig,
   StationConnectionConfig,
   StormObservation,
-  WindTelemetry,
 } from '../engine/types';
 import {
   applyTrueNorthOffset,
   calibrateRainIncrementBase,
-  estimateOpenTerrainWind,
 } from '../engine/calibration';
 import {
   calculateDeltaTF,
   calculateDewPointF,
-  calculateThermalComfortIndex,
   calculateWetBulbTempF,
 } from '../engine/meteorology';
 import {
@@ -112,6 +109,8 @@ export function historyRangeDurationSec(range: HistoryRange): number {
       return 7 * 24 * 3600;
     case HistoryRange.DAYS_30:
       return 30 * 24 * 3600;
+    case HistoryRange.CUSTOM:
+      return 48 * 3600;
   }
 }
 
@@ -223,10 +222,36 @@ export function extractReadableErrorMessage(err: unknown, httpStatus?: number): 
     : 'Station discovery failed. Please check your token and network connection.';
 }
 
+/**
+ * Converts raw hardware station pressure (obs[6], mb) to US Imperial inHg (mb × 0.02953),
+ * applying standard WMO hypsometric sea-level reduction when station elevation is known.
+ */
+function rawStationPressureMbToInHg(
+  stationPressureMb: number,
+  elevationMeters: number | null,
+  airTempC: number | null
+): number {
+  if (
+    elevationMeters != null &&
+    Number.isFinite(elevationMeters) &&
+    elevationMeters >= -500 &&
+    elevationMeters <= 6000 &&
+    Math.abs(elevationMeters) >= 1
+  ) {
+    const tC = airTempC != null && Number.isFinite(airTempC) ? clamp(airTempC, -50, 60) : 15.0;
+    const denom = tC + 0.0065 * elevationMeters + 273.15;
+    if (denom > 100) {
+      const seaLevelMb = stationPressureMb * Math.pow(1 - (0.0065 * elevationMeters) / denom, -5.257);
+      if (Number.isFinite(seaLevelMb) && seaLevelMb >= 800 && seaLevelMb <= 1120) {
+        return mbToInHg(seaLevelMb);
+      }
+    }
+  }
+  return mbToInHg(stationPressureMb);
+}
+
 class WeatherFlowClient {
-  private seaLevelPressureOffsetMb = 0.0;
-  private seaLevelPressureOffsetCalibrated = false;
-  private calibratedStationId: number | null = null;
+  private stationElevationMeters: number | null = null;
 
   private parseValidWindMpsToMph(mps: unknown): number | null {
     if (typeof mps !== 'number' || !Number.isFinite(mps) || mps < 0) return null;
@@ -234,18 +259,18 @@ class WeatherFlowClient {
     return Number.isFinite(mph) && mph >= 0 && mph <= MAX_VALID_WIND_MPH ? mph : null;
   }
 
-  public resetSeaLevelPressureCalibration(): void {
-    this.seaLevelPressureOffsetMb = 0.0;
-    this.seaLevelPressureOffsetCalibrated = false;
-    this.calibratedStationId = null;
+  public setStationElevationMeters(elevationMeters: number | null | undefined): void {
+    this.stationElevationMeters =
+      typeof elevationMeters === 'number' &&
+      Number.isFinite(elevationMeters) &&
+      elevationMeters >= -500 &&
+      elevationMeters <= 9000
+        ? elevationMeters
+        : null;
   }
 
-  public get isSeaLevelPressureCalibrated(): boolean {
-    return this.seaLevelPressureOffsetCalibrated;
-  }
-
-  public get currentSeaLevelPressureOffsetMb(): number | null {
-    return this.seaLevelPressureOffsetCalibrated ? this.seaLevelPressureOffsetMb : null;
+  public resetStationCalibration(): void {
+    this.stationElevationMeters = null;
   }
 
   private static readonly REST_BASE = 'https://swd.weatherflow.com/swd/rest';
@@ -326,136 +351,11 @@ class WeatherFlowClient {
       });
   }
 
-  public async ensureSeaLevelPressureCalibrated(token: string, stationId: number | null): Promise<void> {
-    if (!stationId || stationId <= 0 || !token.trim()) return;
-    if (this.seaLevelPressureOffsetCalibrated && this.calibratedStationId === stationId) return;
-    try {
-      await this.fetchLatestStationTelemetry({ token, stationId });
-    } catch {
-      // Ignore transient calibration failure; will retry on next poll
-    }
-  }
-
-  public async fetchLatestStationTelemetry(params: {
-    token: string;
-    stationId: number;
-    fallbackStationName?: string;
-    siteCalibration?: SiteCalibrationConfig;
-    openTerrainTrim?: number;
-  }): Promise<WindTelemetry | null> {
-    const {
-      token,
-      stationId,
-      fallbackStationName = '',
-      siteCalibration = DEFAULT_SITE_CALIBRATION,
-      openTerrainTrim = 1.0,
-    } = params;
-
-    const data = await this.fetchWeatherFlowJson(
-      `/observations/station/${encodeURIComponent(String(stationId))}`,
-      token
-    );
-    const latest = Array.isArray(data?.obs) ? data.obs[0] : null;
-    if (!latest) return null;
-
-    const slpMb: number | null =
-      typeof latest.sea_level_pressure === 'number' && Number.isFinite(latest.sea_level_pressure)
-        ? latest.sea_level_pressure
-        : null;
-    const stationMb: number | null =
-      typeof latest.barometric_pressure === 'number' && Number.isFinite(latest.barometric_pressure)
-        ? latest.barometric_pressure
-        : null;
-
-    if (
-      slpMb != null &&
-      stationMb != null &&
-      slpMb >= 850 &&
-      slpMb <= 1100 &&
-      stationMb >= 700 &&
-      stationMb <= 1100
-    ) {
-      this.seaLevelPressureOffsetMb = slpMb - stationMb;
-      this.seaLevelPressureOffsetCalibrated = true;
-      this.calibratedStationId = stationId;
-    }
-
-    const airTempF =
-      typeof latest.air_temperature === 'number' ? celsiusToFahrenheit(latest.air_temperature) : 65.0;
-    const humidityPct = clamp(Math.round(latest.relative_humidity ?? 50), 0, 100);
-    const liveStationPressureMb =
-      stationMb != null && stationMb >= 700 && stationMb <= 1100
-        ? stationMb
-        : slpMb != null && slpMb >= 850 && slpMb <= 1100
-        ? slpMb
-        : 1013.25;
-    const dewPointF =
-      typeof latest.dew_point === 'number'
-        ? celsiusToFahrenheit(latest.dew_point)
-        : calculateDewPointF(airTempF, humidityPct);
-    const wetBulbTempF = calculateWetBulbTempF(airTempF, humidityPct, liveStationPressureMb);
-    const deltaTF = calculateDeltaTF(airTempF, wetBulbTempF);
-    const pressureMb = slpMb ?? stationMb ?? 1013.25;
-
-    const windAvgMph = this.parseValidWindMpsToMph(latest.wind_avg) ?? 0;
-    const windGustMph = this.parseValidWindMpsToMph(latest.wind_gust) ?? windAvgMph;
-    const windLullMph = this.parseValidWindMpsToMph(latest.wind_lull) ?? 0;
-    const rawWindDirDeg = clamp(Math.round(latest.wind_direction ?? 0), 0, 360);
-    const windDirDeg = applyTrueNorthOffset(siteCalibration, rawWindDirDeg);
-    const solarWm2 = Math.max(0, Math.round(latest.solar_radiation ?? 0));
-
-    const estOpenWindMph = estimateOpenTerrainWind(
-      windAvgMph,
-      windGustMph,
-      windDirDeg,
-      openTerrainTrim,
-      siteCalibration,
-      true
-    ).estSustainedMph;
-
-    const feelsLikeF = calculateThermalComfortIndex({
-      airTempF,
-      windSpeedMph: windAvgMph,
-      relativeHumidityPct: humidityPct,
-      openTerrainWindMph: estOpenWindMph,
-      solarRadiationWm2: solarWm2,
-    }).indexTempF;
-
-    const obsEpochMs = typeof latest.timestamp === 'number' && latest.timestamp > 0 ? latest.timestamp * 1000 : 0;
-
-    return {
-      stationName:
-        (typeof data.station_name === 'string' && data.station_name.trim()) || fallbackStationName,
-      windSpeedMph: windAvgMph,
-      windGustMph,
-      windLullMph,
-      windAvg1mMph: windAvgMph,
-      windDirectionDeg: windDirDeg,
-      airTempF,
-      feelsLikeF,
-      dewPointF,
-      relativeHumidityPct: humidityPct,
-      stationPressureMb: liveStationPressureMb,
-      wetBulbTempF,
-      deltaTF,
-      pressureInHg: mbToInHg(pressureMb),
-      pressureTrend: typeof latest.pressure_trend === 'string' ? latest.pressure_trend : 'steady',
-      uvIndex: typeof latest.uv === 'number' && Number.isFinite(latest.uv) ? latest.uv : 0,
-      solarRadiationWm2: solarWm2,
-      illuminanceLux: Math.max(0, Math.round(latest.brightness ?? 0)),
-      // Bypass NearCast: summed strictly from raw obs_st[12] haptic registers
-      rainTodayIn: 0,
-      batteryVolts: 2.75,
-      lastUpdatedMs: obsEpochMs,
-      isVerifiedLive: obsEpochMs > 0,
-    };
-  }
-
   public async fetchDeviceHistory(params: {
     token: string;
     range: HistoryRange;
     deviceId: number;
-    stationId: number | null;
+    elevationMeters?: number | null;
     siteCalibration?: SiteCalibrationConfig;
   }): Promise<DeviceHistoryResult> {
     const nowSec = Math.floor(Date.now() / 1000);
@@ -465,7 +365,7 @@ class WeatherFlowClient {
       startEpochSec: startSec,
       endEpochSec: nowSec,
       deviceId: params.deviceId,
-      stationId: params.stationId,
+      elevationMeters: params.elevationMeters,
       siteCalibration: params.siteCalibration,
     });
   }
@@ -475,7 +375,7 @@ class WeatherFlowClient {
     startEpochSec: number;
     endEpochSec: number;
     deviceId: number;
-    stationId: number | null;
+    elevationMeters?: number | null;
     siteCalibration?: SiteCalibrationConfig;
   }): Promise<DeviceHistoryResult> {
     const {
@@ -483,33 +383,81 @@ class WeatherFlowClient {
       startEpochSec,
       endEpochSec,
       deviceId,
-      stationId,
+      elevationMeters,
       siteCalibration = DEFAULT_SITE_CALIBRATION,
     } = params;
-    await this.ensureSeaLevelPressureCalibrated(token, stationId);
 
-    const safeEnd = Math.max(endEpochSec, startEpochSec + 3600);
-    const data = await this.fetchWeatherFlowJson(
-      `/observations/device/${encodeURIComponent(String(deviceId))}`,
-      token,
-      { time_start: startEpochSec, time_end: safeEnd }
-    );
+    if (elevationMeters !== undefined) {
+      this.setStationElevationMeters(elevationMeters);
+    }
 
-    const obsRows: unknown[][] = Array.isArray(data?.obs) ? data.obs : [];
-    const validRows = obsRows
-      .filter((r) => Array.isArray(r) && r.length >= 5 && typeof r[0] === 'number')
-      .sort((a, b) => Number(a[0]) - Number(b[0]));
+    const cleanStart = Math.floor(startEpochSec);
+    const cleanEnd = Math.floor(Math.max(endEpochSec, cleanStart + 60));
+    const totalSpanSec = cleanEnd - cleanStart;
+    const MAX_SPAN_SEC = 365 * 24 * 3600;
+    if (totalSpanSec > MAX_SPAN_SEC) {
+      throw new Error('Custom date range cannot exceed 365 days.');
+    }
+
+    // WeatherFlow's /observations/device/{device_id} endpoint enforces a 5-day single-call window limit.
+    // Automatically split larger ranges into sequential chunks and merge/deduplicate chronologically.
+    const MAX_CHUNK_SEC = 5 * 24 * 3600;
+    const chunks: Array<{ start: number; end: number }> = [];
+    for (let cursor = cleanStart; cursor < cleanEnd; cursor += MAX_CHUNK_SEC) {
+      chunks.push({
+        start: cursor,
+        end: Math.min(cleanEnd, cursor + MAX_CHUNK_SEC),
+      });
+    }
+
+    const endpoint = `/observations/device/${encodeURIComponent(String(deviceId))}`;
+    const combinedRows: unknown[][] = [];
+    const CONCURRENCY = 3;
+
+    for (let i = 0; i < chunks.length; i += CONCURRENCY) {
+      const batch = chunks.slice(i, i + CONCURRENCY);
+      const responses = await Promise.all(
+        batch.map((chunk) =>
+          this.fetchWeatherFlowJson(endpoint, token, {
+            time_start: chunk.start,
+            time_end: chunk.end,
+          })
+        )
+      );
+      for (const data of responses) {
+        if (Array.isArray(data?.obs)) {
+          combinedRows.push(...data.obs);
+        }
+      }
+    }
+
+    // Deduplicate by timestamp (seconds) across chunk boundaries and sort ascending
+    const rowByTs = new Map<number, unknown[]>();
+    for (const r of combinedRows) {
+      if (!Array.isArray(r) || r.length < 5 || typeof r[0] !== 'number' || !Number.isFinite(r[0])) {
+        continue;
+      }
+      const tsSec = Math.floor(r[0]);
+      if (tsSec >= cleanStart && tsSec <= cleanEnd) {
+        rowByTs.set(tsSec, r);
+      }
+    }
+
+    const validRows = Array.from(rowByTs.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map((entry) => entry[1]);
 
     const defaultStepMin =
       validRows.length >= 2
         ? clamp((Number(validRows[1][0]) - Number(validRows[0][0])) / 60.0, 1.0, 180.0)
         : 1.0;
 
-    const slpCalibrated = this.seaLevelPressureOffsetCalibrated;
-    const slpOffset = this.seaLevelPressureOffsetMb;
     let prevTsSec: number | null = null;
     const rawRows: HistoryPoint[] = [];
 
+    // Strictly map raw Tempest obs_st hardware registers (ignoring obs[18] NearCast rain):
+    // [0] epoch_s, [1] wind_lull m/s, [2] wind_avg m/s, [3] wind_gust m/s, [4] wind_dir deg,
+    // [6] station_pressure mb, [7] air_temp °C, [8] rh %, [11] solar W/m², [12] raw haptic rain mm
     for (const row of validRows) {
       const tsSec = Number(row[0]);
       if (!Number.isFinite(tsSec) || tsSec <= 0) continue;
@@ -524,14 +472,26 @@ class WeatherFlowClient {
         prevTsSec != null ? clamp((tsSec - prevTsSec) / 60.0, 1.0, 180.0) : defaultStepMin;
       prevTsSec = tsSec;
 
-      const rawPressure = typeof row[6] === 'number' && Number.isFinite(row[6]) && row[6] >= 700 && row[6] <= 1100 ? row[6] : null;
-      const pressureInHg = slpCalibrated && rawPressure != null ? mbToInHg(rawPressure + slpOffset) : null;
-      const airTempF = typeof row[7] === 'number' && Number.isFinite(row[7]) ? celsiusToFahrenheit(row[7]) : null;
-      const humidityPct =
+      const stationPressureMb =
+        typeof row[6] === 'number' && Number.isFinite(row[6]) && row[6] >= 700 && row[6] <= 1100
+          ? row[6]
+          : null;
+      const tempC = typeof row[7] === 'number' && Number.isFinite(row[7]) ? row[7] : null;
+      const pressureInHg =
+        stationPressureMb != null
+          ? rawStationPressureMbToInHg(stationPressureMb, this.stationElevationMeters, tempC)
+          : null;
+      const airTempF = tempC != null ? celsiusToFahrenheit(tempC) : null;
+      const relativeHumidityPct =
         typeof row[8] === 'number' && Number.isFinite(row[8]) ? clamp(Math.round(row[8]), 1, 100) : null;
       const dewPointF =
-        airTempF != null && humidityPct != null ? calculateDewPointF(airTempF, humidityPct) : null;
+        airTempF != null && relativeHumidityPct != null
+          ? calculateDewPointF(airTempF, relativeHumidityPct)
+          : null;
+      const solarRadiationWm2 =
+        typeof row[11] === 'number' && Number.isFinite(row[11]) ? Math.max(0, Math.round(row[11])) : null;
 
+      // obs[12] = raw haptic rain accumulation (mm). Strictly ignore obs[18] (NearCast).
       const rainMm = typeof row[12] === 'number' && Number.isFinite(row[12]) ? Math.max(0, row[12]) : 0;
       const rainIn = mmToInches(rainMm);
       const rawRateInHr = rainIn > 0 ? (rainIn / stepMin) * 60.0 : 0;
@@ -547,11 +507,15 @@ class WeatherFlowClient {
         calibratedRainBaseIn: calBaseIn,
         pressureInHg,
         dewPointF,
+        airTempF,
+        relativeHumidityPct,
+        stationPressureMb,
+        solarRadiationWm2,
       });
     }
 
-    const spanHours = Math.max(1, (safeEnd - startEpochSec) / 3600);
-    const targetBuckets = spanHours <= 36 ? 24 : spanHours <= 7 * 24 ? 28 : 32;
+    const spanHours = Math.max(1, totalSpanSec / 3600);
+    const targetBuckets = spanHours <= 36 ? 24 : spanHours <= 7 * 24 ? 28 : spanHours <= 31 * 24 ? 36 : 48;
 
     return {
       chartPoints: aggregateHistoryPoints(rawRows, targetBuckets),
@@ -563,17 +527,20 @@ class WeatherFlowClient {
     token: string;
     hours?: number;
     deviceId: number;
-    stationId: number | null;
+    elevationMeters?: number | null;
     siteCalibration?: SiteCalibrationConfig;
   }): Promise<StormObservation[]> {
     const {
       token,
       hours = 24,
       deviceId,
-      stationId,
+      elevationMeters,
       siteCalibration = DEFAULT_SITE_CALIBRATION,
     } = params;
-    await this.ensureSeaLevelPressureCalibrated(token, stationId);
+
+    if (elevationMeters !== undefined) {
+      this.setStationElevationMeters(elevationMeters);
+    }
 
     const nowSec = Math.floor(Date.now() / 1000);
     const startSec = nowSec - clamp(hours, 1, 24) * 3600;
@@ -584,8 +551,6 @@ class WeatherFlowClient {
     );
 
     const obsRows: unknown[][] = Array.isArray(data?.obs) ? data.obs : [];
-    const slpCalibrated = this.seaLevelPressureOffsetCalibrated;
-    const slpOffset = this.seaLevelPressureOffsetMb;
     const results: StormObservation[] = [];
 
     for (const row of obsRows) {
@@ -601,19 +566,25 @@ class WeatherFlowClient {
       const rawDirDeg = clamp(Math.round(Number(row[4] ?? 0)), 0, 360);
       const dirDeg = applyTrueNorthOffset(siteCalibration, rawDirDeg);
       const stationPressureMb =
-        typeof row[6] === 'number' && Number.isFinite(row[6]) ? row[6] : 1013.25;
-      const seaLevelPressureInHg =
-        slpCalibrated && stationPressureMb >= 700 && stationPressureMb <= 1100
-          ? mbToInHg(stationPressureMb + slpOffset)
-          : 0;
-
+        typeof row[6] === 'number' && Number.isFinite(row[6]) && row[6] >= 700 && row[6] <= 1100
+          ? row[6]
+          : 1013.25;
       const tempC = typeof row[7] === 'number' && Number.isFinite(row[7]) ? row[7] : null;
+      const pressureInHg = rawStationPressureMbToInHg(
+        stationPressureMb,
+        this.stationElevationMeters,
+        tempC
+      );
+
       const humidityPct =
         typeof row[8] === 'number' && Number.isFinite(row[8]) ? clamp(Math.round(row[8]), 0, 100) : null;
       const illuminanceLux =
         typeof row[9] === 'number' && Number.isFinite(row[9]) ? Math.max(0, Math.round(row[9])) : null;
+      const uvIndex =
+        typeof row[10] === 'number' && Number.isFinite(row[10]) ? Math.max(0, row[10]) : null;
       const solarWm2 =
         typeof row[11] === 'number' && Number.isFinite(row[11]) ? Math.max(0, Math.round(row[11])) : null;
+      // obs[12] = raw haptic rain accumulation (mm). Strictly ignore obs[18] (NearCast).
       const rainMm = typeof row[12] === 'number' && Number.isFinite(row[12]) ? Math.max(0, row[12]) : 0;
 
       const strikeCount =
@@ -623,6 +594,8 @@ class WeatherFlowClient {
         strikeCount >= 1 && strikeDistKm > 0 && strikeDistKm <= MAX_VALID_STRIKE_DIST_KM
           ? kmToMiles(strikeDistKm)
           : null;
+      const batteryVolts =
+        typeof row[16] === 'number' && Number.isFinite(row[16]) && row[16] > 0 ? row[16] : null;
 
       const rainIn = mmToInches(rainMm);
       const airTempF = tempC != null ? celsiusToFahrenheit(tempC) : null;
@@ -641,7 +614,7 @@ class WeatherFlowClient {
         lullMph,
         gustMph,
         directionDeg: dirDeg,
-        pressureInHg: seaLevelPressureInHg,
+        pressureInHg,
         stationPressureMb,
         airTempF,
         relativeHumidityPct: humidityPct,
@@ -650,6 +623,8 @@ class WeatherFlowClient {
         deltaTF,
         solarRadiationWm2: solarWm2,
         illuminanceLux,
+        uvIndex,
+        batteryVolts,
         rainIntervalIn: rainIn,
         rainRateInHr: rainIn * 60.0,
         lightningCount: strikeCount,
@@ -697,17 +672,20 @@ class WeatherFlowClient {
 
           const dirDeg = clamp(Math.round(Number(ob[4] ?? 0)), 0, 360);
           const stationPressureMb =
-            typeof ob[6] === 'number' && Number.isFinite(ob[6]) ? ob[6] : 1013.25;
-          const slpCalibrated = this.seaLevelPressureOffsetCalibrated;
-          const pressureInHg =
-            slpCalibrated && stationPressureMb >= 700 && stationPressureMb <= 1100
-              ? mbToInHg(stationPressureMb + this.seaLevelPressureOffsetMb)
-              : 0;
+            typeof ob[6] === 'number' && Number.isFinite(ob[6]) && ob[6] >= 700 && ob[6] <= 1100
+              ? ob[6]
+              : 1013.25;
           const tempC = typeof ob[7] === 'number' && Number.isFinite(ob[7]) ? ob[7] : 18.0;
+          const pressureInHg = rawStationPressureMbToInHg(
+            stationPressureMb,
+            this.stationElevationMeters,
+            tempC
+          );
           const humidity = clamp(Math.round(typeof ob[8] === 'number' ? ob[8] : 50), 0, 100);
           const lux = Math.max(0, Math.round(typeof ob[9] === 'number' ? ob[9] : 0));
           const uv = Math.max(0, typeof ob[10] === 'number' && Number.isFinite(ob[10]) ? ob[10] : 0);
           const solar = Math.max(0, Math.round(typeof ob[11] === 'number' ? ob[11] : 0));
+          // obs[12] = raw haptic rain accumulation (mm). Strictly ignore obs[18] (NearCast).
           const rainMm = typeof ob[12] === 'number' && Number.isFinite(ob[12]) ? Math.max(0, ob[12]) : 0;
 
           const strikeCount =
@@ -728,7 +706,7 @@ class WeatherFlowClient {
             windDirectionDeg: dirDeg,
             stationPressureMb,
             pressureInHg,
-            isSeaLevelPressureCalibrated: slpCalibrated,
+            isSeaLevelPressureCalibrated: true,
             airTempF: celsiusToFahrenheit(tempC),
             humidityPct: humidity,
             illuminanceLux: lux,

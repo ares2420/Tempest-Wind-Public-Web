@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useId, useRef, useState } from 'react';
 import { HistoryPoint, LightningStrikeEvent, WindUnit } from '../engine/types';
 import { convertWindFromMph, degreesToCardinal, windUnitLabel } from '../engine/units';
 
@@ -20,18 +20,147 @@ function formatTooltipTime(tsMs: number): string {
   });
 }
 
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+interface UseChartScrubberOptions {
+  count: number;
+  svgWidth: number;
+  padLeft: number;
+  plotWidth: number;
+  isBarChart?: boolean;
+}
+
+/**
+ * Unified desktop hover + smooth mobile touch/pointer scrubbing hook.
+ * Maps horizontal clientX coordinates continuously across the chart container's
+ * bounding box to the nearest data point index.
+ */
+function useChartScrubber({
+  count,
+  svgWidth,
+  padLeft,
+  plotWidth,
+  isBarChart = false,
+}: UseChartScrubberOptions) {
+  const [activeIdx, setActiveIdx] = useState<number | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const isDraggingRef = useRef(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const updateFromClientX = useCallback(
+    (clientX: number) => {
+      const el = containerRef.current;
+      if (!el || count <= 0) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0) return;
+
+      const relX = ((clientX - rect.left) / rect.width) * svgWidth;
+      const frac = clamp((relX - padLeft) / Math.max(1, plotWidth), 0, 1);
+
+      const idx = isBarChart
+        ? Math.min(count - 1, Math.max(0, Math.floor(frac * count)))
+        : Math.min(count - 1, Math.max(0, Math.round(frac * Math.max(1, count - 1))));
+
+      setActiveIdx(idx);
+    },
+    [count, svgWidth, padLeft, plotWidth, isBarChart]
+  );
+
+  const stopScrubbing = useCallback(() => {
+    isDraggingRef.current = false;
+    setIsDragging(false);
+    setActiveIdx(null);
+  }, []);
+
+  const handlers = {
+    onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
+      isDraggingRef.current = true;
+      setIsDragging(true);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture is unsupported on synthetic or touch events
+      }
+      updateFromClientX(e.clientX);
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.pointerType === 'mouse' || isDraggingRef.current) {
+        updateFromClientX(e.clientX);
+      }
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLDivElement>) => {
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore
+      }
+      isDraggingRef.current = false;
+      setIsDragging(false);
+      if (e.pointerType !== 'mouse') {
+        setActiveIdx(null);
+      }
+    },
+    onPointerCancel: () => {
+      stopScrubbing();
+    },
+    onPointerLeave: (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.pointerType === 'mouse' && !isDraggingRef.current) {
+        setActiveIdx(null);
+      }
+    },
+    onTouchStart: (e: React.TouchEvent<HTMLDivElement>) => {
+      const touch = e.touches[0];
+      if (!touch) return;
+      isDraggingRef.current = true;
+      setIsDragging(true);
+      updateFromClientX(touch.clientX);
+    },
+    onTouchMove: (e: React.TouchEvent<HTMLDivElement>) => {
+      const touch = e.touches[0];
+      if (!touch) return;
+      updateFromClientX(touch.clientX);
+    },
+    onTouchEnd: () => {
+      stopScrubbing();
+    },
+    onTouchCancel: () => {
+      stopScrubbing();
+    },
+  };
+
+  const safeActiveIdx = activeIdx != null && activeIdx < count ? activeIdx : null;
+
+  return {
+    containerRef,
+    activeIdx: safeActiveIdx,
+    isDragging,
+    handlers,
+  };
+}
+
 export const WindHistoryChart: React.FC<{
   points: HistoryPoint[];
   unit: WindUnit;
   thresholdMph: number;
   title?: string;
 }> = ({ points, unit, thresholdMph, title = 'Wind Speed, Gusts & Lulls' }) => {
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const gradId = useId();
   const w = 720;
   const h = 250;
   const pad = { top: 20, right: 20, bottom: 32, left: 46 };
   const plotW = w - pad.left - pad.right;
   const plotH = h - pad.top - pad.bottom;
+
+  const { containerRef, activeIdx, handlers } = useChartScrubber({
+    count: points.length,
+    svgWidth: w,
+    padLeft: pad.left,
+    plotWidth: plotW,
+  });
 
   if (points.length < 2) {
     return (
@@ -68,8 +197,9 @@ export const WindHistoryChart: React.FC<{
   }));
 
   const xTickIndices = [0, Math.floor(points.length * 0.33), Math.floor(points.length * 0.66), points.length - 1];
-  const hovered = hoverIdx != null ? points[hoverIdx] : null;
+  const hovered = activeIdx != null ? points[activeIdx] : null;
   const uLabel = windUnitLabel(unit);
+  const cursorXFrac = activeIdx != null ? xFor(activeIdx) / w : 0;
 
   return (
     <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5">
@@ -86,7 +216,7 @@ export const WindHistoryChart: React.FC<{
             </p>
           ) : (
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Hover chart to inspect gust, sustained, lull &amp; bearing
+              Slide or hover across chart to inspect gust, sustained, lull &amp; bearing
             </p>
           )}
         </div>
@@ -107,100 +237,141 @@ export const WindHistoryChart: React.FC<{
         </div>
       </div>
 
-      <svg
-        viewBox={`0 0 ${w} ${h}`}
-        className="w-full h-auto cursor-crosshair select-none"
-        onMouseLeave={() => setHoverIdx(null)}
-        onMouseMove={(e) => {
-          const rect = e.currentTarget.getBoundingClientRect();
-          const relX = ((e.clientX - rect.left) / rect.width) * w;
-          const frac = (relX - pad.left) / plotW;
-          const idx = Math.round(frac * (points.length - 1));
-          if (idx >= 0 && idx < points.length) setHoverIdx(idx);
-        }}
+      <div
+        ref={containerRef}
+        {...handlers}
+        className="relative touch-none select-none cursor-crosshair"
       >
-        <defs>
-          <linearGradient id="gustFillGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#F59E0B" stopOpacity="0.24" />
-            <stop offset="100%" stopColor="#F59E0B" stopOpacity="0.01" />
-          </linearGradient>
-        </defs>
+        {hovered && activeIdx != null && (
+          <div
+            className="pointer-events-none absolute top-1 z-20 rounded-xl bg-slate-900/95 dark:bg-slate-950/95 text-white border border-slate-700/80 shadow-lg backdrop-blur-sm px-2.5 py-1.5 text-[11px] font-mono-tabular whitespace-nowrap"
+            style={{
+              left: `${cursorXFrac * 100}%`,
+              transform: `translateX(${-clamp(cursorXFrac, 0.04, 0.96) * 100}%)`,
+            }}
+          >
+            <div className="text-[10px] text-slate-300 font-medium">
+              {formatTooltipTime(hovered.timestampMs)} · {degreesToCardinal(hovered.directionDeg)}
+            </div>
+            <div className="flex items-center gap-2 mt-0.5">
+              <span className="text-amber-400 font-bold">
+                G {convertWindFromMph(hovered.gustMph, unit).toFixed(1)}
+              </span>
+              <span className="text-sky-400 font-bold">
+                A {convertWindFromMph(hovered.avgMph, unit).toFixed(1)}
+              </span>
+              <span className="text-emerald-400 font-semibold">
+                L {convertWindFromMph(hovered.lullMph, unit).toFixed(1)} {uLabel}
+              </span>
+            </div>
+          </div>
+        )}
 
-        {yTicks.map((t, idx) => (
-          <g key={idx}>
+        <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-auto block pointer-events-none">
+          <defs>
+            <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#F59E0B" stopOpacity="0.24" />
+              <stop offset="100%" stopColor="#F59E0B" stopOpacity="0.01" />
+            </linearGradient>
+          </defs>
+
+          {yTicks.map((t, idx) => (
+            <g key={idx}>
+              <line
+                x1={pad.left}
+                y1={t.y}
+                x2={w - pad.right}
+                y2={t.y}
+                className="stroke-slate-200 dark:stroke-slate-800"
+                strokeWidth="1"
+              />
+              <text
+                x={pad.left - 8}
+                y={t.y + 3.5}
+                textAnchor="end"
+                className="fill-slate-400 font-mono text-[10px]"
+              >
+                {t.val.toFixed(0)}
+              </text>
+            </g>
+          ))}
+
+          {/* Threshold dashed line */}
+          {thresholdY >= pad.top && thresholdY <= pad.top + plotH && (
             <line
               x1={pad.left}
-              y1={t.y}
+              y1={thresholdY}
               x2={w - pad.right}
-              y2={t.y}
-              className="stroke-slate-200 dark:stroke-slate-800"
-              strokeWidth="1"
+              y2={thresholdY}
+              stroke="#EF4444"
+              strokeOpacity="0.65"
+              strokeWidth="1.2"
+              strokeDasharray="5 4"
             />
+          )}
+
+          <path d={gustArea} fill={`url(#${gradId})`} />
+          <path d={gustPath} fill="none" stroke="#F59E0B" strokeWidth="2" strokeLinejoin="round" />
+          <path d={avgPath} fill="none" stroke="#0EA5E9" strokeWidth="2.2" strokeLinejoin="round" />
+          <path
+            d={lullPath}
+            fill="none"
+            stroke="#10B981"
+            strokeWidth="1.3"
+            strokeDasharray="3 3"
+            strokeOpacity="0.8"
+          />
+
+          {activeIdx != null && (
+            <g>
+              <line
+                x1={xFor(activeIdx)}
+                y1={pad.top}
+                x2={xFor(activeIdx)}
+                y2={pad.top + plotH}
+                className="stroke-sky-500/80 dark:stroke-sky-400/80"
+                strokeWidth="1.25"
+              />
+              <circle
+                cx={xFor(activeIdx)}
+                cy={yFor(points[activeIdx].gustMph)}
+                r="4.5"
+                fill="#F59E0B"
+                className="stroke-white dark:stroke-[#111827]"
+                strokeWidth="1.6"
+              />
+              <circle
+                cx={xFor(activeIdx)}
+                cy={yFor(points[activeIdx].avgMph)}
+                r="4.5"
+                fill="#0EA5E9"
+                className="stroke-white dark:stroke-[#111827]"
+                strokeWidth="1.6"
+              />
+              <circle
+                cx={xFor(activeIdx)}
+                cy={yFor(points[activeIdx].lullMph)}
+                r="3.5"
+                fill="#10B981"
+                className="stroke-white dark:stroke-[#111827]"
+                strokeWidth="1.3"
+              />
+            </g>
+          )}
+
+          {xTickIndices.map((idx, i) => (
             <text
-              x={pad.left - 8}
-              y={t.y + 3.5}
-              textAnchor="end"
+              key={i}
+              x={xFor(idx)}
+              y={h - 8}
+              textAnchor={i === 0 ? 'start' : i === xTickIndices.length - 1 ? 'end' : 'middle'}
               className="fill-slate-400 font-mono text-[10px]"
             >
-              {t.val.toFixed(0)}
+              {formatAxisTime(points[idx].timestampMs, spanMs)}
             </text>
-          </g>
-        ))}
-
-        {/* Threshold dashed line */}
-        {thresholdY >= pad.top && thresholdY <= pad.top + plotH && (
-          <line
-            x1={pad.left}
-            y1={thresholdY}
-            x2={w - pad.right}
-            y2={thresholdY}
-            stroke="#EF4444"
-            strokeOpacity="0.65"
-            strokeWidth="1.2"
-            strokeDasharray="5 4"
-          />
-        )}
-
-        <path d={gustArea} fill="url(#gustFillGrad)" />
-        <path d={gustPath} fill="none" stroke="#F59E0B" strokeWidth="2" strokeLinejoin="round" />
-        <path d={avgPath} fill="none" stroke="#0EA5E9" strokeWidth="2.2" strokeLinejoin="round" />
-        <path
-          d={lullPath}
-          fill="none"
-          stroke="#10B981"
-          strokeWidth="1.3"
-          strokeDasharray="3 3"
-          strokeOpacity="0.8"
-        />
-
-        {hoverIdx != null && (
-          <g>
-            <line
-              x1={xFor(hoverIdx)}
-              y1={pad.top}
-              x2={xFor(hoverIdx)}
-              y2={pad.top + plotH}
-              className="stroke-slate-400 dark:stroke-slate-500"
-              strokeWidth="1"
-              strokeDasharray="3 3"
-            />
-            <circle cx={xFor(hoverIdx)} cy={yFor(points[hoverIdx].gustMph)} r="4" fill="#F59E0B" />
-            <circle cx={xFor(hoverIdx)} cy={yFor(points[hoverIdx].avgMph)} r="4" fill="#0EA5E9" />
-          </g>
-        )}
-
-        {xTickIndices.map((idx, i) => (
-          <text
-            key={i}
-            x={xFor(idx)}
-            y={h - 8}
-            textAnchor={i === 0 ? 'start' : i === xTickIndices.length - 1 ? 'end' : 'middle'}
-            className="fill-slate-400 font-mono text-[10px]"
-          >
-            {formatAxisTime(points[idx].timestampMs, spanMs)}
-          </text>
-        ))}
-      </svg>
+          ))}
+        </svg>
+      </div>
     </div>
   );
 };
@@ -209,13 +380,19 @@ export const PressureDewPointChart: React.FC<{
   points: HistoryPoint[];
   title?: string;
 }> = ({ points, title = 'Sea-Level Pressure & Dew Point' }) => {
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const valid = points.filter((p) => p.pressureInHg != null && p.pressureInHg > 25);
   const w = 720;
   const h = 210;
   const pad = { top: 18, right: 44, bottom: 30, left: 48 };
   const plotW = w - pad.left - pad.right;
   const plotH = h - pad.top - pad.bottom;
+
+  const { containerRef, activeIdx, handlers } = useChartScrubber({
+    count: valid.length,
+    svgWidth: w,
+    padLeft: pad.left,
+    plotWidth: plotW,
+  });
 
   if (valid.length < 2) {
     return (
@@ -247,8 +424,9 @@ export const PressureDewPointChart: React.FC<{
     .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${xFor(i)} ${yForDp(pt.dewPointF ?? 50)}`)
     .join(' ');
 
-  const hovered = hoverIdx != null ? valid[hoverIdx] : null;
+  const hovered = activeIdx != null ? valid[activeIdx] : null;
   const spanMs = Math.max(60_000, valid[valid.length - 1].timestampMs - valid[0].timestampMs);
+  const cursorXFrac = activeIdx != null ? xFor(activeIdx) / w : 0;
 
   return (
     <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5">
@@ -258,7 +436,7 @@ export const PressureDewPointChart: React.FC<{
           <p className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400 mt-0.5">
             {hovered
               ? `${formatTooltipTime(hovered.timestampMs)} · ${hovered.pressureInHg!.toFixed(2)} inHg · Dew Pt ${hovered.dewPointF?.toFixed(1) ?? '—'}°F`
-              : `Range ${Math.min(...pVals).toFixed(2)} – ${Math.max(...pVals).toFixed(2)} inHg`}
+              : `Range ${Math.min(...pVals).toFixed(2)} – ${Math.max(...pVals).toFixed(2)} inHg · Slide to inspect`}
           </p>
         </div>
         <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
@@ -271,78 +449,110 @@ export const PressureDewPointChart: React.FC<{
         </div>
       </div>
 
-      <svg
-        viewBox={`0 0 ${w} ${h}`}
-        className="w-full h-auto cursor-crosshair select-none"
-        onMouseLeave={() => setHoverIdx(null)}
-        onMouseMove={(e) => {
-          const rect = e.currentTarget.getBoundingClientRect();
-          const relX = ((e.clientX - rect.left) / rect.width) * w;
-          const idx = Math.round(((relX - pad.left) / plotW) * (valid.length - 1));
-          if (idx >= 0 && idx < valid.length) setHoverIdx(idx);
-        }}
+      <div
+        ref={containerRef}
+        {...handlers}
+        className="relative touch-none select-none cursor-crosshair"
       >
-        {[0, 0.5, 1].map((f, i) => {
-          const y = pad.top + plotH * (1 - f);
-          return (
-            <g key={i}>
-              <line
-                x1={pad.left}
-                y1={y}
-                x2={w - pad.right}
-                y2={y}
-                className="stroke-slate-200 dark:stroke-slate-800"
-                strokeWidth="1"
-              />
-              <text x={pad.left - 6} y={y + 3} textAnchor="end" className="fill-indigo-500 font-mono text-[10px]">
-                {(minP + pSpan * f).toFixed(2)}
-              </text>
-              <text x={w - pad.right + 6} y={y + 3} textAnchor="start" className="fill-emerald-500 font-mono text-[10px]">
-                {(minDp + dpSpan * f).toFixed(0)}°
-              </text>
-            </g>
-          );
-        })}
-
-        <path d={pPath} fill="none" stroke="#6366F1" strokeWidth="2.2" strokeLinejoin="round" />
-        <path
-          d={dpPath}
-          fill="none"
-          stroke="#10B981"
-          strokeWidth="1.8"
-          strokeDasharray="4 3"
-          strokeLinejoin="round"
-        />
-
-        {hoverIdx != null && (
-          <g>
-            <line
-              x1={xFor(hoverIdx)}
-              y1={pad.top}
-              x2={xFor(hoverIdx)}
-              y2={pad.top + plotH}
-              className="stroke-slate-400"
-              strokeDasharray="3 3"
-            />
-            <circle cx={xFor(hoverIdx)} cy={yForP(valid[hoverIdx].pressureInHg!)} r="4" fill="#6366F1" />
-            {valid[hoverIdx].dewPointF != null && (
-              <circle cx={xFor(hoverIdx)} cy={yForDp(valid[hoverIdx].dewPointF!)} r="3.5" fill="#10B981" />
-            )}
-          </g>
+        {hovered && activeIdx != null && (
+          <div
+            className="pointer-events-none absolute top-1 z-20 rounded-xl bg-slate-900/95 dark:bg-slate-950/95 text-white border border-slate-700/80 shadow-lg backdrop-blur-sm px-2.5 py-1.5 text-[11px] font-mono-tabular whitespace-nowrap"
+            style={{
+              left: `${cursorXFrac * 100}%`,
+              transform: `translateX(${-clamp(cursorXFrac, 0.04, 0.96) * 100}%)`,
+            }}
+          >
+            <div className="text-[10px] text-slate-300 font-medium">
+              {formatTooltipTime(hovered.timestampMs)}
+            </div>
+            <div className="flex items-center gap-2 mt-0.5">
+              <span className="text-indigo-300 font-bold">
+                {hovered.pressureInHg!.toFixed(2)} inHg
+              </span>
+              <span className="text-emerald-400 font-bold">
+                DP {hovered.dewPointF != null ? `${hovered.dewPointF.toFixed(1)}°F` : '—'}
+              </span>
+            </div>
+          </div>
         )}
 
-        {[0, Math.floor(valid.length / 2), valid.length - 1].map((idx, i) => (
-          <text
-            key={i}
-            x={xFor(idx)}
-            y={h - 6}
-            textAnchor={i === 0 ? 'start' : i === 2 ? 'end' : 'middle'}
-            className="fill-slate-400 font-mono text-[10px]"
-          >
-            {formatAxisTime(valid[idx].timestampMs, spanMs)}
-          </text>
-        ))}
-      </svg>
+        <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-auto block pointer-events-none">
+          {[0, 0.5, 1].map((f, i) => {
+            const y = pad.top + plotH * (1 - f);
+            return (
+              <g key={i}>
+                <line
+                  x1={pad.left}
+                  y1={y}
+                  x2={w - pad.right}
+                  y2={y}
+                  className="stroke-slate-200 dark:stroke-slate-800"
+                  strokeWidth="1"
+                />
+                <text x={pad.left - 6} y={y + 3} textAnchor="end" className="fill-indigo-500 font-mono text-[10px]">
+                  {(minP + pSpan * f).toFixed(2)}
+                </text>
+                <text x={w - pad.right + 6} y={y + 3} textAnchor="start" className="fill-emerald-500 font-mono text-[10px]">
+                  {(minDp + dpSpan * f).toFixed(0)}°
+                </text>
+              </g>
+            );
+          })}
+
+          <path d={pPath} fill="none" stroke="#6366F1" strokeWidth="2.2" strokeLinejoin="round" />
+          <path
+            d={dpPath}
+            fill="none"
+            stroke="#10B981"
+            strokeWidth="1.8"
+            strokeDasharray="4 3"
+            strokeLinejoin="round"
+          />
+
+          {activeIdx != null && (
+            <g>
+              <line
+                x1={xFor(activeIdx)}
+                y1={pad.top}
+                x2={xFor(activeIdx)}
+                y2={pad.top + plotH}
+                className="stroke-indigo-400/85"
+                strokeWidth="1.25"
+              />
+              <circle
+                cx={xFor(activeIdx)}
+                cy={yForP(valid[activeIdx].pressureInHg!)}
+                r="4.5"
+                fill="#6366F1"
+                className="stroke-white dark:stroke-[#111827]"
+                strokeWidth="1.6"
+              />
+              {valid[activeIdx].dewPointF != null && (
+                <circle
+                  cx={xFor(activeIdx)}
+                  cy={yForDp(valid[activeIdx].dewPointF!)}
+                  r="4"
+                  fill="#10B981"
+                  className="stroke-white dark:stroke-[#111827]"
+                  strokeWidth="1.5"
+                />
+              )}
+            </g>
+          )}
+
+          {[0, Math.floor(valid.length / 2), valid.length - 1].map((idx, i) => (
+            <text
+              key={i}
+              x={xFor(idx)}
+              y={h - 6}
+              textAnchor={i === 0 ? 'start' : i === 2 ? 'end' : 'middle'}
+              className="fill-slate-400 font-mono text-[10px]"
+            >
+              {formatAxisTime(valid[idx].timestampMs, spanMs)}
+            </text>
+          ))}
+        </svg>
+      </div>
     </div>
   );
 };
@@ -351,12 +561,19 @@ export const RainAccumulationChart: React.FC<{
   points: HistoryPoint[];
   rainCalibrationTrim: number;
 }> = ({ points, rainCalibrationTrim }) => {
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const w = 720;
   const h = 190;
   const pad = { top: 18, right: 16, bottom: 28, left: 46 };
   const plotW = w - pad.left - pad.right;
   const plotH = h - pad.top - pad.bottom;
+
+  const { containerRef, activeIdx, handlers } = useChartScrubber({
+    count: points.length,
+    svgWidth: w,
+    padLeft: pad.left,
+    plotWidth: plotW,
+    isBarChart: true,
+  });
 
   if (points.length === 0) {
     return (
@@ -378,8 +595,10 @@ export const RainAccumulationChart: React.FC<{
   const totalRaw = points.reduce((a, p) => a + p.rawRainIn, 0);
   const totalCal = points.reduce((a, p) => a + p.calibratedRainBaseIn * rainCalibrationTrim, 0);
   const barW = Math.max(4, plotW / points.length - 4);
-  const hovered = hoverIdx != null ? points[hoverIdx] : null;
+  const hovered = activeIdx != null ? points[activeIdx] : null;
   const spanMs = Math.max(60_000, points[points.length - 1].timestampMs - points[0].timestampMs);
+  const barCenterX = (i: number) => pad.left + ((i + 0.5) / points.length) * plotW;
+  const cursorXFrac = activeIdx != null ? barCenterX(activeIdx) / w : 0;
 
   return (
     <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5">
@@ -396,70 +615,106 @@ export const RainAccumulationChart: React.FC<{
         </div>
       </div>
 
-      <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-auto select-none">
-        {[0, 0.5, 1].map((f, i) => {
-          const y = pad.top + plotH * (1 - f);
-          return (
-            <g key={i}>
-              <line
-                x1={pad.left}
-                y1={y}
-                x2={w - pad.right}
-                y2={y}
-                className="stroke-slate-200 dark:stroke-slate-800"
-                strokeWidth="1"
-              />
-              <text x={pad.left - 6} y={y + 3} textAnchor="end" className="fill-slate-400 font-mono text-[10px]">
-                {(maxBucketIn * f).toFixed(2)}
-              </text>
-            </g>
-          );
-        })}
-
-        {points.map((pt, i) => {
-          const x = pad.left + (i / points.length) * plotW + 2;
-          const calVal = pt.calibratedRainBaseIn * rainCalibrationTrim;
-          const calH = (calVal / maxBucketIn) * plotH;
-          const rawH = (pt.rawRainIn / maxBucketIn) * plotH;
-          return (
-            <g
-              key={pt.timestampMs}
-              onMouseEnter={() => setHoverIdx(i)}
-              onMouseLeave={() => setHoverIdx(null)}
-            >
-              <rect
-                x={x}
-                y={pad.top + plotH - calH}
-                width={barW}
-                height={Math.max(0, calH)}
-                rx="2"
-                fill="#0EA5E9"
-                fillOpacity={hoverIdx === i ? 0.95 : 0.72}
-              />
-              <rect
-                x={x}
-                y={pad.top + plotH - rawH}
-                width={barW * 0.5}
-                height={Math.max(0, rawH)}
-                rx="1.5"
-                fill="#38BDF8"
-              />
-            </g>
-          );
-        })}
-
-        {[0, Math.floor(points.length / 2), points.length - 1].map((idx, i) => (
-          <text
-            key={i}
-            x={pad.left + (idx / Math.max(1, points.length - 1)) * plotW}
-            y={h - 6}
-            textAnchor={i === 0 ? 'start' : i === 2 ? 'end' : 'middle'}
-            className="fill-slate-400 font-mono text-[10px]"
+      <div
+        ref={containerRef}
+        {...handlers}
+        className="relative touch-none select-none cursor-crosshair"
+      >
+        {hovered && activeIdx != null && (
+          <div
+            className="pointer-events-none absolute top-1 z-20 rounded-xl bg-slate-900/95 dark:bg-slate-950/95 text-white border border-slate-700/80 shadow-lg backdrop-blur-sm px-2.5 py-1.5 text-[11px] font-mono-tabular whitespace-nowrap"
+            style={{
+              left: `${cursorXFrac * 100}%`,
+              transform: `translateX(${-clamp(cursorXFrac, 0.04, 0.96) * 100}%)`,
+            }}
           >
-            {formatAxisTime(points[idx].timestampMs, spanMs)}
-          </text>
-        ))}
-      </svg>
+            <div className="text-[10px] text-slate-300 font-medium">
+              {formatTooltipTime(hovered.timestampMs)}
+            </div>
+            <div className="flex items-center gap-2 mt-0.5">
+              <span className="text-sky-400 font-bold">
+                Cal {(hovered.calibratedRainBaseIn * rainCalibrationTrim).toFixed(3)} in
+              </span>
+              <span className="text-cyan-300 font-semibold">
+                Raw {hovered.rawRainIn.toFixed(3)} in
+              </span>
+            </div>
+          </div>
+        )}
+
+        <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-auto block pointer-events-none">
+          {[0, 0.5, 1].map((f, i) => {
+            const y = pad.top + plotH * (1 - f);
+            return (
+              <g key={i}>
+                <line
+                  x1={pad.left}
+                  y1={y}
+                  x2={w - pad.right}
+                  y2={y}
+                  className="stroke-slate-200 dark:stroke-slate-800"
+                  strokeWidth="1"
+                />
+                <text x={pad.left - 6} y={y + 3} textAnchor="end" className="fill-slate-400 font-mono text-[10px]">
+                  {(maxBucketIn * f).toFixed(2)}
+                </text>
+              </g>
+            );
+          })}
+
+          {points.map((pt, i) => {
+            const x = pad.left + (i / points.length) * plotW + 2;
+            const calVal = pt.calibratedRainBaseIn * rainCalibrationTrim;
+            const calH = (calVal / maxBucketIn) * plotH;
+            const rawH = (pt.rawRainIn / maxBucketIn) * plotH;
+            const isSelected = activeIdx === i;
+            return (
+              <g key={pt.timestampMs}>
+                <rect
+                  x={x}
+                  y={pad.top + plotH - calH}
+                  width={barW}
+                  height={Math.max(0, calH)}
+                  rx="2"
+                  fill="#0EA5E9"
+                  fillOpacity={isSelected ? 1 : 0.72}
+                />
+                <rect
+                  x={x}
+                  y={pad.top + plotH - rawH}
+                  width={barW * 0.5}
+                  height={Math.max(0, rawH)}
+                  rx="1.5"
+                  fill="#38BDF8"
+                />
+              </g>
+            );
+          })}
+
+          {activeIdx != null && (
+            <line
+              x1={barCenterX(activeIdx)}
+              y1={pad.top}
+              x2={barCenterX(activeIdx)}
+              y2={pad.top + plotH}
+              className="stroke-sky-500/80 dark:stroke-sky-400/80"
+              strokeWidth="1.25"
+            />
+          )}
+
+          {[0, Math.floor(points.length / 2), points.length - 1].map((idx, i) => (
+            <text
+              key={i}
+              x={pad.left + (idx / Math.max(1, points.length - 1)) * plotW}
+              y={h - 6}
+              textAnchor={i === 0 ? 'start' : i === 2 ? 'end' : 'middle'}
+              className="fill-slate-400 font-mono text-[10px]"
+            >
+              {formatAxisTime(points[idx].timestampMs, spanMs)}
+            </text>
+          ))}
+        </svg>
+      </div>
     </div>
   );
 };
