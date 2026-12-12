@@ -15,6 +15,7 @@ import {
   BatteryHealthStatus,
   CoolingRegime,
   DistributionBin,
+  FeelsLikeMode,
   FrontalRegime,
   HistoryPoint,
   LiveWindTick,
@@ -41,6 +42,7 @@ import {
   calculateAirDensityKgM3,
   calculateThermalComfortIndex,
   classifyPrecipitationPhase,
+  computeTaperedValleyFeelsLikeOffsetF,
   estimateSkyCover,
   resolveBatteryHealthStatus,
   surfaceHazardCompactLabel,
@@ -89,6 +91,7 @@ interface DashboardScreenProps {
   adjustedPeak24hWindMph: number;
   sampleCount24h: number;
   onSelectCompass10mMode: (is10m: boolean) => void;
+  onSelectFeelsLikeMode: (mode: FeelsLikeMode) => void;
   onSelectUnit: (unit: WindUnit) => void;
   onSelectRollingRoseWindow: (win: RollingWindWindow) => void;
   onToggleBrowserNotifications: () => void;
@@ -121,6 +124,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   adjustedPeak24hWindMph,
   sampleCount24h,
   onSelectCompass10mMode,
+  onSelectFeelsLikeMode,
   onSelectUnit,
   onSelectRollingRoseWindow,
   onToggleBrowserNotifications,
@@ -133,6 +137,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   const {
     windUnit,
     isCompass10mMode,
+    feelsLikeMode,
     openTerrainTrim,
     rainCalibrationTrim,
     alertsEnabled,
@@ -258,6 +263,22 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   const isValleyColdPoolActive =
     phaseAnalysis.valleyColdPoolStage !== ValleyColdPoolStage.INACTIVE;
 
+  const taperedValleyFeelsLikeOffsetF = useMemo(
+    () =>
+      computeTaperedValleyFeelsLikeOffsetF({
+        siteCalibration,
+        solarRadiationWm2: telemetry.solarRadiationWm2,
+        sustainedWindMph: telemetry.windAvg1mMph,
+        isActiveHapticRain: stormSummary.isActiveHapticRain,
+      }),
+    [
+      siteCalibration,
+      telemetry.solarRadiationWm2,
+      telemetry.windAvg1mMph,
+      stormSummary.isActiveHapticRain,
+    ]
+  );
+
   const thermalIndex = useMemo(
     () =>
       calculateThermalComfortIndex({
@@ -267,7 +288,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         openTerrainWindMph: estOpenSustainedMph,
         solarRadiationWm2: telemetry.solarRadiationWm2,
         isValleyColdPool: isValleyColdPoolActive,
-        valleyColdPoolOffsetF: phaseAnalysis.valleyFeelsLikeOffsetF,
+        valleyColdPoolOffsetF: taperedValleyFeelsLikeOffsetF,
+        feelsLikeMode,
       }),
     [
       telemetry.airTempF,
@@ -276,7 +298,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       telemetry.solarRadiationWm2,
       estOpenSustainedMph,
       isValleyColdPoolActive,
-      phaseAnalysis.valleyFeelsLikeOffsetF,
+      taperedValleyFeelsLikeOffsetF,
+      feelsLikeMode,
     ]
   );
 
@@ -590,7 +613,37 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 </span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
+                {/* Microclimate | Pure NWS Segmented Toggle Pill */}
+                <div
+                  className="inline-flex p-0.5 rounded-full bg-[#EEF2F7] dark:bg-[#1A2234] border border-[#DCE3EE] dark:border-[#1E293B]"
+                  role="group"
+                  aria-label="Feels Like calculation mode"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectFeelsLikeMode(FeelsLikeMode.MICROCLIMATE)}
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                      feelsLikeMode === FeelsLikeMode.MICROCLIMATE
+                        ? 'bg-sky-500 text-slate-950 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    Microclimate
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSelectFeelsLikeMode(FeelsLikeMode.PURE_NWS)}
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                      feelsLikeMode === FeelsLikeMode.PURE_NWS
+                        ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    Pure NWS
+                  </button>
+                </div>
+
                 {isLiveData && phaseAnalysis.valleyColdPoolBadgeLabel && (
                   <span
                     className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold border whitespace-nowrap ${

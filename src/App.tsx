@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Bell, Moon, Sun, X } from 'lucide-react';
 import {
   EMPTY_TELEMETRY,
+  FeelsLikeMode,
   HistoryPoint,
   HistoryRange,
   InAppAlert,
@@ -28,6 +29,7 @@ import {
   calculateDewPointF,
   calculateThermalComfortIndex,
   calculateWetBulbTempF,
+  computeTaperedValleyFeelsLikeOffsetF,
   computeWindDistribution,
   evaluateValleyColdPoolStage,
 } from './engine/meteorology';
@@ -262,6 +264,12 @@ export default function App() {
               dewPointSpreadF: Math.max(0, airTempF - dewPointF),
               isActiveHapticRain: latestObs.rainRateInHr >= 0.008,
             });
+            const taperedValleyOffsetF = computeTaperedValleyFeelsLikeOffsetF({
+              siteCalibration: p.siteCalibration,
+              solarRadiationWm2: solarWm2,
+              sustainedWindMph: latestObs.avgMph,
+              isActiveHapticRain: latestObs.rainRateInHr >= 0.008,
+            });
 
             const feelsLikeF = calculateThermalComfortIndex({
               airTempF,
@@ -270,7 +278,8 @@ export default function App() {
               openTerrainWindMph: estOpen,
               solarRadiationWm2: solarWm2,
               isValleyColdPool: vcpEval.stage !== ValleyColdPoolStage.INACTIVE,
-              valleyColdPoolOffsetF: vcpEval.basin.feelsLikeOffsetF,
+              valleyColdPoolOffsetF: taperedValleyOffsetF,
+              feelsLikeMode: p.feelsLikeMode,
             }).indexTempF;
 
             // Compute 3-hour barometric trend strictly from raw obs_st[6]
@@ -415,6 +424,12 @@ export default function App() {
             dewPointSpreadF: Math.max(0, event.airTempF - dewPointF),
             isActiveHapticRain: event.rainIntervalIn * 60 >= 0.008,
           });
+          const taperedValleyOffsetF = computeTaperedValleyFeelsLikeOffsetF({
+            siteCalibration: p.siteCalibration,
+            solarRadiationWm2: event.solarRadiationWm2,
+            sustainedWindMph: event.windAvgMph,
+            isActiveHapticRain: event.rainIntervalIn * 60 >= 0.008,
+          });
           const feelsLikeF = calculateThermalComfortIndex({
             airTempF: event.airTempF,
             windSpeedMph: event.windAvgMph,
@@ -422,7 +437,8 @@ export default function App() {
             openTerrainWindMph: estOpen,
             solarRadiationWm2: event.solarRadiationWm2,
             isValleyColdPool: vcpEval.stage !== ValleyColdPoolStage.INACTIVE,
-            valleyColdPoolOffsetF: vcpEval.basin.feelsLikeOffsetF,
+            valleyColdPoolOffsetF: taperedValleyOffsetF,
+            feelsLikeMode: p.feelsLikeMode,
           }).indexTempF;
 
           setTelemetry((prev) => ({
@@ -852,6 +868,9 @@ export default function App() {
             sampleCount24h={analytics24h.sampleCount24h}
             onSelectCompass10mMode={(is10m) =>
               updatePreferences((prev) => ({ ...prev, isCompass10mMode: is10m }))
+            }
+            onSelectFeelsLikeMode={(mode: FeelsLikeMode) =>
+              updatePreferences((prev) => ({ ...prev, feelsLikeMode: mode }))
             }
             onSelectUnit={(unit: WindUnit) =>
               updatePreferences((prev) => ({ ...prev, windUnit: unit }))

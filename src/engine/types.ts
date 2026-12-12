@@ -88,6 +88,11 @@ export enum ThermalComfortMode {
   FEELS_LIKE = 'FEELS_LIKE',
 }
 
+export enum FeelsLikeMode {
+  MICROCLIMATE = 'MICROCLIMATE',
+  PURE_NWS = 'PURE_NWS',
+}
+
 export enum BatteryHealthStatus {
   SOLAR_CHARGING = 'SOLAR_CHARGING',
   NORMAL_RESERVE = 'NORMAL_RESERVE',
@@ -212,6 +217,7 @@ export interface TempestPreferences {
   windUnit: WindUnit;
   darkModeEnabled: boolean;
   isCompass10mMode: boolean;
+  feelsLikeMode: FeelsLikeMode;
   openTerrainTrim: number;
   rainCalibrationTrim: number;
   alertsEnabled: boolean;
@@ -449,6 +455,7 @@ export const DEFAULT_PREFERENCES: TempestPreferences = {
   windUnit: WindUnit.MPH,
   darkModeEnabled: true,
   isCompass10mMode: false,
+  feelsLikeMode: FeelsLikeMode.MICROCLIMATE,
   openTerrainTrim: 1.0,
   rainCalibrationTrim: 1.0,
   alertsEnabled: true,

@@ -4,6 +4,7 @@ import {
   DEFAULT_SITE_CALIBRATION,
   DistributionBin,
   EMPTY_FRONTAL_BOUNDARY,
+  FeelsLikeMode,
   FrontalBoundaryAnalysis,
   FrontalRegime,
   HistoryPoint,
@@ -93,6 +94,7 @@ export function calculateThermalComfortIndex(params: {
   solarRadiationWm2?: number;
   isValleyColdPool?: boolean;
   valleyColdPoolOffsetF?: number;
+  feelsLikeMode?: FeelsLikeMode;
 }): ThermalComfortIndex {
   const {
     airTempF,
@@ -102,16 +104,104 @@ export function calculateThermalComfortIndex(params: {
     solarRadiationWm2 = 0,
     isValleyColdPool = false,
     valleyColdPoolOffsetF = 0,
+    feelsLikeMode = FeelsLikeMode.MICROCLIMATE,
   } = params;
-  const effWind = Math.max(0, openTerrainWindMph ?? windSpeedMph);
+
+  const rawWind = Math.max(0, windSpeedMph);
   const rh = clamp(relativeHumidityPct, 0, 100);
+
+  // PURE NWS MODE: strictly raw station air temp + raw station wind speed, zero valley cold-pool offset
+  if (feelsLikeMode === FeelsLikeMode.PURE_NWS) {
+    // Standard NWS Wind Chill (T <= 50°F and raw wind > 3.0 mph)
+    if (airTempF <= 50.0 && rawWind > 3.0) {
+      const vPow = Math.pow(rawWind, 0.16);
+      const rawWc = 35.74 + 0.6215 * airTempF - 35.75 * vPow + 0.4275 * airTempF * vPow;
+      const wc = Math.min(airTempF, rawWc);
+      const delta = wc - airTempF;
+      const advisory =
+        wc <= 0
+          ? 'Extreme Cold'
+          : wc <= 20
+          ? 'Bitter Chill'
+          : wc <= 32
+          ? 'Freezing Chill'
+          : 'Brisk Wind';
+      return {
+        mode: ThermalComfortMode.WIND_CHILL,
+        indexTempF: wc,
+        airTempF,
+        windSpeedMph: rawWind,
+        effectLabel: `${delta.toFixed(1)}°F NWS wind chill`,
+        advisory,
+      };
+    }
+
+    // Standard NWS Rothfusz Heat Index (T >= 80°F and RH >= 40%)
+    if (airTempF >= 80.0 && rh >= 40) {
+      const t = airTempF;
+      const hi =
+        -42.379 +
+        2.04901523 * t +
+        10.14333127 * rh -
+        0.22475541 * t * rh -
+        0.00683783 * t * t -
+        0.05481717 * rh * rh +
+        0.00122874 * t * t * rh +
+        0.00085282 * t * rh * rh -
+        0.00000199 * t * t * rh * rh;
+      const delta = hi - airTempF;
+      const advisory =
+        hi >= 105
+          ? 'Heat Danger'
+          : hi >= 95
+          ? 'Excessive Heat'
+          : hi >= 88
+          ? 'Heat Caution'
+          : 'Warm & Humid';
+      return {
+        mode: ThermalComfortMode.HEAT_INDEX,
+        indexTempF: hi,
+        airTempF,
+        windSpeedMph: rawWind,
+        effectLabel: `+${Math.max(0, delta).toFixed(1)}°F NWS heat index`,
+        advisory,
+      };
+    }
+
+    // Pure NWS outside Wind Chill / Heat Index thresholds: exact air temp, no wind chill
+    const advisory =
+      airTempF <= 32
+        ? 'Freezing'
+        : airTempF < 42
+        ? 'Cold'
+        : airTempF < 55
+        ? 'Cool'
+        : airTempF <= 75
+        ? 'Comfortable'
+        : 'Warm';
+    return {
+      mode: ThermalComfortMode.FEELS_LIKE,
+      indexTempF: airTempF,
+      airTempF,
+      windSpeedMph: rawWind,
+      effectLabel: 'No wind chill',
+      advisory,
+    };
+  }
+
+  // MICROCLIMATE MODE (Default): NWS Wind Chill / Heat Index + relief-scaled Valley Cold Pool offset
+  const effWind = Math.max(0, openTerrainWindMph ?? rawWind);
   const coldPoolDropF =
-    isValleyColdPool && airTempF < 65.0
-      ? clamp(valleyColdPoolOffsetF > 0 ? valleyColdPoolOffsetF : 1.5, 1.0, 3.0)
+    airTempF < 65.0 && solarRadiationWm2 < VALLEY_STAGE1_SOLAR_MAX_WM2
+      ? valleyColdPoolOffsetF > 0
+        ? clamp(valleyColdPoolOffsetF, 0, 3.5)
+        : isValleyColdPool
+        ? 2.2
+        : 0
       : 0;
 
-  // NWS Wind Chill Formula (T <= 50°F and Wind >= 3 mph)
-  if (airTempF <= 50.0 && effWind >= 3.0) {
+  // NWS Wind Chill Formula (T <= 50°F and Wind > 3.0 mph) + tapered valley cold pool
+  if (airTempF <= 50.0 && effWind > 3.0) {
     const vPow = Math.pow(effWind, 0.16);
     const rawWc = 35.74 + 0.6215 * airTempF - 35.75 * vPow + 0.4275 * airTempF * vPow;
     const wc = Math.min(airTempF, rawWc) - coldPoolDropF;
@@ -130,9 +220,9 @@ export function calculateThermalComfortIndex(params: {
       airTempF,
       windSpeedMph: effWind,
       effectLabel:
-        coldPoolDropF > 0
+        coldPoolDropF >= 0.1
           ? `${delta.toFixed(1)}°F chill + valley pool`
-          : `${delta >= 0 ? '+' : ''}${delta.toFixed(1)}°F wind chill`,
+          : `${delta.toFixed(1)}°F wind chill`,
       advisory,
     };
   }
@@ -169,21 +259,18 @@ export function calculateThermalComfortIndex(params: {
     };
   }
 
-  // Cool & Temperate Feels Like:
+  // Cool & Temperate Microclimate Feels Like:
   // Never artificially inflate above air temperature in cool conditions (< 65°F) with low/no sun.
   let feelsLikeF: number;
   if (airTempF < 65.0) {
-    // Cool-regime perceived temperature: light breeze & nocturnal cold-pool depression,
-    // only allowing modest radiant warming under meaningful direct sunlight (> 150 W/m²).
     const breezeChillF = effWind >= 1.5 ? clamp(effWind * 0.35, 0, 2.5) : 0;
     const sunWarmthF =
       solarRadiationWm2 >= 150 ? clamp(((solarRadiationWm2 - 150) / 700) * 3.0, 0, 3.0) : 0;
     feelsLikeF = airTempF - breezeChillF - coldPoolDropF + sunWarmthF;
-    if (solarRadiationWm2 < 25) {
+    if (solarRadiationWm2 < VALLEY_STAGE1_SOLAR_MAX_WM2) {
       feelsLikeF = Math.min(airTempF - coldPoolDropF, feelsLikeF);
     }
   } else {
-    // Mild-to-warm apparent temperature (65°F–80°F)
     const tempC = fahrenheitToCelsius(airTempF);
     const vaporPressureHpa = (rh / 100) * 6.105 * Math.exp((17.27 * tempC) / (237.7 + tempC));
     const windMps = effWind / 2.23693629;
@@ -206,7 +293,7 @@ export function calculateThermalComfortIndex(params: {
       : 'Warm';
 
   let effectLabel: string;
-  if (coldPoolDropF > 0) {
+  if (coldPoolDropF >= 0.1) {
     effectLabel = `${delta.toFixed(1)}°F valley cold pool`;
   } else if (Math.abs(delta) < 0.4) {
     effectLabel = 'Matches air temp';
@@ -364,9 +451,9 @@ export function computeValleyBasinSensitivity(
   const fogSpreadThresholdF = effectiveDewPointSpreadF;
   const frostAirTempCutoffF = clamp(36.0 + depthFactor * 2.2, 36.0, 39.2);
   // Estimated nocturnal valley-floor surface cooling depression (°F)
-  const basinCoolingOffsetF = Math.round(clamp(1.0 + depthFactor * 2.5, 1.0, 4.2) * 10) / 10;
-  // Microclimate Feels Like cold-pooling offset strictly in -1.0°F to -3.0°F scaled by GPS Δz
-  const feelsLikeOffsetF = Math.round(clamp(1.0 + depthFactor * 1.5, 1.0, 3.0) * 10) / 10;
+  const basinCoolingOffsetF = Math.round(clamp(1.8 + depthFactor * 2.0, 1.8, 4.2) * 10) / 10;
+  // Microclimate Feels Like cold-pooling offset strictly in -2.0°F to -3.5°F scaled by GPS Δz
+  const feelsLikeOffsetF = Math.round(clamp(2.0 + depthFactor * 1.35, 2.0, 3.5) * 10) / 10;
 
   return {
     enabled: true,
@@ -380,6 +467,31 @@ export function computeValleyBasinSensitivity(
     basinCoolingOffsetF,
     feelsLikeOffsetF,
   };
+}
+
+/**
+ * Computes the Microclimate ground-level Valley Cold Pool negative offset (-2.0°F to -3.5°F)
+ * during night/twilight (< 25 W/m², dry), tapering smoothly down to 0°F as sustained wind
+ * rises above 5.5 mph (over 5.5–10.5 mph) to avoid double-counting during breezy mixing.
+ */
+export function computeTaperedValleyFeelsLikeOffsetF(params: {
+  siteCalibration: SiteCalibrationConfig;
+  solarRadiationWm2: number;
+  sustainedWindMph: number;
+  isActiveHapticRain: boolean;
+}): number {
+  const { siteCalibration, solarRadiationWm2, sustainedWindMph, isActiveHapticRain } = params;
+  const basin = computeValleyBasinSensitivity(siteCalibration);
+  if (!basin.enabled || isActiveHapticRain || solarRadiationWm2 >= VALLEY_STAGE1_SOLAR_MAX_WM2) {
+    return 0;
+  }
+  const safeWind = Math.max(0, sustainedWindMph);
+  if (safeWind <= VALLEY_STAGE1_CALM_WIND_MIN_MPH) {
+    return basin.feelsLikeOffsetF;
+  }
+  // Smooth linear taper from 5.5 mph (100%) down to 10.5 mph (0%) as nocturnal inversion mixes out
+  const taper = clamp(1.0 - (safeWind - VALLEY_STAGE1_CALM_WIND_MIN_MPH) / 5.0, 0, 1);
+  return Math.round(basin.feelsLikeOffsetF * taper * 10) / 10;
 }
 
 /**
