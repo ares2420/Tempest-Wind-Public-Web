@@ -1,27 +1,51 @@
-# Tempest Wind — Live Microclimate & Open-Terrain Dashboard
+# Tempest Wind — Raw Hardware Telemetry & Microclimate Dashboard
 
 **Launch Live Web App:**
 https://tempest-wind-public-web.vercel.app/
 
-No installation or account is required. Open the link above, enter your WeatherFlow Personal Access Token in Settings, and your dashboard connects automatically.
+**Complete Technical User Manual (Online / Printable):**
+https://vercel.app
 
-## What This App Does
+A real-time, zero-backend web dashboard built for **WeatherFlow Tempest** weather stations. It streams raw 3-second (`rapid_wind`) and 1-minute (`obs_st`) hardware telemetry directly in your browser and automatically calibrates your local microclimate using official station elevation, multi-radius GPS topography, and nearby OpenStreetMap obstructions.
 
-* **Live Raw Hardware Telemetry:** Streams 1-second and 3-second wind and weather data directly from WeatherFlow's official servers using raw sensor readings (`mph`, `°F`, `in`, `inHg`, `ft`) with zero NearCast smoothing.
-* **Automatic GPS & Map Calibration:** Uses your station's GPS coordinates, elevation, and mounting height to scan surrounding terrain (ridges, hills, plains, and valley basins) and nearby trees or buildings—with an interactive 8-direction site compass and True North offset (`-180°` to `+180°`) for manual fine-tuning.
-* **Microclimate vs. Pure NWS Feels Like Toggle:** Switch with one tap between ground-level Valley Cold Pool chill and standard National Weather Service wind chill.
-* **Directional Heat Map & Wedges Wind Roses:** Live and historical polar wind roses defaulting to a thermal density Heat Map with a toggle for Wedges.
-* **Storm Center & Boundary Layer Tracking:** Monitors barometric pressure trends, cold front wind shifts, LCL cloud ceiling, wet-bulb temperature, cooling delta-T, and wintry mix or frost/fog risk.
-* **History, 10m Overlay & CSV Export:** Touch-scrubbing historical charts plotting raw backyard wind alongside a toggleable 10m Open-Terrain Overlay, custom date ranges, and one-click CSV data download.
-* **Graduated Wind & Storm Alerts:** Presets for Breezy (`10 mph`), Wind Advisory (`15 mph`), High Wind Warning (`30 mph`), and Severe Gust (`45 mph`), plus lightning proximity and surface frost alerts.
+---
 
-## How to Get Started
+## Key Features
 
-1. Sign in at https://tempestwx.com and go to **Settings > Data Authorizations > Create Token** to generate a free Personal Access Token.
-2. Open https://tempest-wind-public-web.vercel.app/ and go to the **Settings** tab.
-3. Paste your token and tap **Discover & Connect**.
-4. **Optional Phone App Shortcut:** On Android Chrome, tap the menu (`⋮`) > **Add to Home screen**. On iPhone Safari, tap **Share** > **Add to Home Screen**.
+* **100% Raw Tempest Hardware Telemetry (Zero NearCast):**
+  * Connects directly to WeatherFlow's official WebSocket (`wss://ws.weatherflow.com/swd/data`) and REST observation endpoints (`https://weatherflow.com`).
+  * Reads raw haptic rain accumulation (`obs_st[12]`) and native wind registers (`m/s` converted to US Imperial `mph`, `°F`, `in`, `inHg`, `ft`) while deliberately ignoring NearCast modeled rain (`obs_st[18]`).
+  * Multi-station and multi-device support via an automatic **Select Station / Device** dropdown for accounts with multiple Tempest units (e.g., rooftop vs. yard sensors).
+* **Automatic GPS Topographic & Map Microclimate Calibration:**
+  * Uses your official WeatherFlow station elevation and sensor mounting height (`agl`, up to `30 m / 100 ft`) to compute WMO / Wieringa log-law 10 m open-terrain wind transfers.
+  * Runs a **17-point Open-Meteo elevation scan** (station coordinates plus 8 compass bearings at `1 km` and `3 km` radii) alongside a **200 m OpenStreetMap (Overpass API) scan** for nearby buildings and tree lines.
+  * Includes an interactive **8-Direction Site Compass**, **True North Offset (`-180°` to `+180°`)**, **Rain Gauge Calibration (`0.80×` to `1.30×`)**, and **Valley Cold Pool** controls for full manual fine-tuning.
+* **Microclimate vs. Pure NWS Feels Like Toggle:**
+  * Switch with one tap between **Microclimate** (combining 10 m open-terrain wind chill with relief-scaled nocturnal Valley Cold Pool drainage) and **Pure NWS** wind chill.
+* **Directional Heat Map & Wedges Wind Roses:**
+  * Polar wind roses on both the Dashboard (`1h | 3h`) and History tabs, defaulting to a smooth thermal density **Heat Map** with a one-tap toggle for **Wedges**.
+* **Storm Center & Boundary-Layer Diagnostics:**
+  * Multi-window (`1h`, `3h`, `6h`, `12h`, `24h`) barometric pressure tendencies, strict cold-front detection (requiring a dew-point drop, wind shift, and barometric trough inflection), Espy LCL Cloud Base (`Est. X,XXX ft`), Stull Wet-Bulb, Cooling `ΔT`, wintry mix/freeze phase risk, Two-Stage Valley Cold Pool triggers, and an expandable Lightning Strike Radar.
+* **History, 10m Open Overlay & CSV Export:**
+  * Touch-scrubbing historical charts plotting raw backyard wind alongside a toggleable **10m Open Overlay**, preset (`24h`, `7d`, `30d`) or **Custom** date ranges (up to 365 days), and 14-column **Export CSV** downloads.
+* **Graduated Wind & Storm Alerts:**
+  * Configurable gust presets (**Breezy 10 mph**, **Wind Advisory 15 mph**, **High Wind Warning 30 mph**, **Severe Gust 45 mph**) with a graduated scale, 1-mph steppers, lightning radius guard, and surface frost / black-ice hazard alerts.
 
-## Privacy
+---
 
-This app runs completely in your browser. Your Personal Access Token and custom site settings stay saved privately on your own device and are never shared with third-party servers.
+## Quick Start Guide
+
+1. **Create a Dedicated Personal Access Token:**
+   * Sign in at https://tempestwx.com and go to **Settings > Data Authorizations > Create Token**. *(Tip: Create a dedicated token just for this app so you can revoke it anytime without affecting other integrations).*
+2. **Connect Your Station:**
+   * Open https://tempest-wind-public-web.vercel.app/ and select the **Settings** tab.
+   * Paste your token into **WeatherFlow Personal Access Token** and click **Discover & Connect**.
+3. **Install as a Mobile Home-Screen Shortcut (Optional):**
+   * **Android (Chrome):** Tap **`⋮` > Add to Home screen** (or **Install app**).
+   * **iPhone / iPad (Safari):** Tap **Share > Add to Home Screen**.
+
+---
+
+## Privacy & Local Storage
+
+Tempest Wind runs 100% client-side in your browser (`window.localStorage`). Your Personal Access Token, station identifiers, and site calibration settings stay saved privately on your own device and are never transmitted to any developer backend or third-party analytics server.
