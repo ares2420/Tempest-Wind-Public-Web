@@ -1,0 +1,1512 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tempest Wind — Complete Technical User Manual</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+    rel="stylesheet"
+  />
+  <style>
+    :root {
+      --ink: #0f172a;
+      --ink-secondary: #334155;
+      --ink-muted: #64748b;
+      --surface: #ffffff;
+      --surface-subtle: #f8fafc;
+      --surface-tint: #f1f5f9;
+      --border: #dbe3ee;
+      --border-strong: #cbd5e1;
+      --accent: #0284c7;
+      --accent-dark: #0369a1;
+      --accent-bg: #f0f9ff;
+      --emerald: #059669;
+      --emerald-bg: #ecfdf5;
+      --amber: #b45309;
+      --amber-bg: #fffbeb;
+      --rose: #be123c;
+      --rose-bg: #fff1f2;
+      --indigo: #4338ca;
+      --indigo-bg: #eef2ff;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      font-size: 10.25pt;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: var(--ink);
+      background: #e9eff6;
+      line-height: 1.56;
+    }
+
+    /* Print page setup */
+    @page {
+      size: letter portrait;
+      margin: 0.68in 0.65in 0.74in 0.65in;
+      @top-left {
+        content: "TEMPEST WIND — USER MANUAL";
+        font-family: "JetBrains Mono", ui-monospace, monospace;
+        font-size: 7.5pt;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        color: #64748b;
+      }
+      @top-right {
+        content: "RAW HARDWARE TELEMETRY & MICROCLIMATE EDITION";
+        font-family: "JetBrains Mono", ui-monospace, monospace;
+        font-size: 7.5pt;
+        color: #64748b;
+      }
+      @bottom-left {
+        content: "Local-First WeatherFlow Tempest Web App";
+        font-family: "Plus Jakarta Sans", sans-serif;
+        font-size: 7.5pt;
+        color: #64748b;
+      }
+      @bottom-right {
+        content: "Page " counter(page) " of " counter(pages);
+        font-family: "JetBrains Mono", ui-monospace, monospace;
+        font-size: 7.5pt;
+        font-weight: 600;
+        color: #334155;
+      }
+    }
+
+    @page :first {
+      margin: 0.55in 0.65in 0.65in 0.65in;
+      @top-left { content: none; }
+      @top-right { content: none; }
+      @bottom-left { content: none; }
+      @bottom-right { content: none; }
+    }
+
+    /* Screen toolbar (hidden when printing) */
+    .screen-toolbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(15, 23, 42, 0.96);
+      color: #f8fafc;
+      border-bottom: 1px solid #1e293b;
+      padding: 10px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      backdrop-filter: blur(8px);
+    }
+
+    .screen-toolbar-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .screen-toolbar-sub {
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 11px;
+      color: #94a3b8;
+      font-weight: 500;
+    }
+
+    .print-btn {
+      appearance: none;
+      border: none;
+      background: #0ea5e9;
+      color: #082f49;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 700;
+      padding: 8px 16px;
+      border-radius: 8px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      transition: background 0.15s ease;
+    }
+
+    .print-btn:hover {
+      background: #38bdf8;
+    }
+
+    /* Document shell for screen preview */
+    .manual-sheet {
+      max-width: 8.5in;
+      margin: 28px auto 48px auto;
+      background: var(--surface);
+      box-shadow: 0 20px 55px rgba(15, 23, 42, 0.12), 0 2px 8px rgba(15, 23, 42, 0.06);
+      border-radius: 10px;
+      padding: 0.65in;
+    }
+
+    /* Cover Page */
+    .cover {
+      border: 1.5px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      min-height: 9.4in;
+    }
+
+    .cover-hero {
+      background: linear-gradient(135deg, #0b1220 0%, #0f1e36 55%, #0c4a6e 100%);
+      color: #f8fafc;
+      padding: 44px 40px 38px 40px;
+      position: relative;
+    }
+
+    .cover-kicker {
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 8.5pt;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: #38bdf8;
+      margin-bottom: 14px;
+    }
+
+    .cover-title {
+      font-size: 32pt;
+      font-weight: 800;
+      line-height: 1.08;
+      letter-spacing: -0.03em;
+      margin: 0 0 14px 0;
+      color: #ffffff;
+    }
+
+    .cover-subtitle {
+      font-size: 12pt;
+      line-height: 1.5;
+      color: #cbd5e1;
+      max-width: 5.8in;
+      margin: 0;
+      font-weight: 400;
+    }
+
+    .cover-specs {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin-top: 28px;
+      padding-top: 22px;
+      border-top: 1px solid rgba(148, 163, 184, 0.25);
+    }
+
+    .cover-spec-item {
+      background: rgba(15, 23, 42, 0.45);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+
+    .cover-spec-label {
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 7pt;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #94a3b8;
+    }
+
+    .cover-spec-val {
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 9.5pt;
+      font-weight: 700;
+      color: #f8fafc;
+      margin-top: 3px;
+    }
+
+    .cover-body {
+      padding: 30px 40px;
+      flex: 1;
+    }
+
+    .toc-heading {
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 8.5pt;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      color: var(--accent-dark);
+      margin: 0 0 14px 0;
+    }
+
+    .toc-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+
+    .toc-card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 13px 15px;
+      background: var(--surface-subtle);
+      text-decoration: none;
+      color: inherit;
+      display: block;
+    }
+
+    .toc-num {
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 8pt;
+      font-weight: 700;
+      color: var(--accent-dark);
+      letter-spacing: 0.06em;
+    }
+
+    .toc-title {
+      font-size: 10.5pt;
+      font-weight: 700;
+      color: var(--ink);
+      margin: 2px 0 4px 0;
+    }
+
+    .toc-desc {
+      font-size: 8.5pt;
+      color: var(--ink-muted);
+      line-height: 1.42;
+      margin: 0;
+    }
+
+    .cover-footer {
+      padding: 16px 40px;
+      background: var(--surface-subtle);
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 8.25pt;
+      color: var(--ink-muted);
+    }
+
+    .cover-footer code {
+      background: #e2e8f0;
+      color: var(--ink);
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 8pt;
+    }
+
+    /* Chapters & Typography */
+    .chapter {
+      margin-top: 28px;
+    }
+
+    .page-break {
+      page-break-before: always;
+      break-before: page;
+      margin-top: 0;
+    }
+
+    .chapter-header {
+      border-bottom: 2px solid var(--ink);
+      padding-bottom: 10px;
+      margin-bottom: 18px;
+      break-after: avoid;
+      page-break-after: avoid;
+    }
+
+    .chapter-kicker {
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 8pt;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--accent-dark);
+      margin-bottom: 4px;
+    }
+
+    h1 {
+      font-size: 18pt;
+      font-weight: 800;
+      letter-spacing: -0.025em;
+      line-height: 1.2;
+      margin: 0;
+      color: var(--ink);
+      break-after: avoid;
+      page-break-after: avoid;
+    }
+
+    h2 {
+      font-size: 12.25pt;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      color: var(--ink);
+      margin: 20px 0 8px 0;
+      padding-bottom: 4px;
+      border-bottom: 1px solid var(--border);
+      break-after: avoid;
+      page-break-after: avoid;
+    }
+
+    h3 {
+      font-size: 10.25pt;
+      font-weight: 700;
+      color: var(--ink);
+      margin: 14px 0 5px 0;
+      break-after: avoid;
+      page-break-after: avoid;
+    }
+
+    p {
+      margin: 0 0 9px 0;
+      color: var(--ink-secondary);
+    }
+
+    ul, ol {
+      margin: 0 0 11px 0;
+      padding-left: 20px;
+      color: var(--ink-secondary);
+    }
+
+    li {
+      margin-bottom: 4.5px;
+    }
+
+    li strong {
+      color: var(--ink);
+    }
+
+    code, .mono {
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 8.75pt;
+      background: var(--surface-tint);
+      border: 1px solid var(--border);
+      color: #0f172a;
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+
+    .ui-pill {
+      display: inline-block;
+      font-family: "Plus Jakarta Sans", sans-serif;
+      font-size: 8.5pt;
+      font-weight: 700;
+      color: var(--ink);
+      background: var(--surface-tint);
+      border: 1px solid var(--border-strong);
+      border-radius: 5px;
+      padding: 0.5px 6px;
+      white-space: nowrap;
+    }
+
+    .ui-pill.sky {
+      background: var(--accent-bg);
+      border-color: #bae6fd;
+      color: var(--accent-dark);
+    }
+
+    .ui-pill.emerald {
+      background: var(--emerald-bg);
+      border-color: #a7f3d0;
+      color: var(--emerald);
+    }
+
+    .ui-pill.amber {
+      background: var(--amber-bg);
+      border-color: #fde68a;
+      color: var(--amber);
+    }
+
+    .ui-pill.rose {
+      background: var(--rose-bg);
+      border-color: #fecdd3;
+      color: var(--rose);
+    }
+
+    .ui-pill.indigo {
+      background: var(--indigo-bg);
+      border-color: #c7d2fe;
+      color: var(--indigo);
+    }
+
+    /* Layout blocks with strict break-inside: avoid */
+    .card,
+    .callout,
+    .formula-box,
+    .grid-2,
+    .grid-3,
+    .step-block {
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    .card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface-subtle);
+      padding: 13px 15px;
+      margin: 12px 0;
+    }
+
+    .card-title {
+      font-size: 9.75pt;
+      font-weight: 700;
+      color: var(--ink);
+      margin: 0 0 6px 0;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin: 12px 0;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin: 12px 0;
+    }
+
+    .grid-2 .card,
+    .grid-3 .card {
+      margin: 0;
+    }
+
+    .callout {
+      border-radius: 9px;
+      padding: 11px 14px;
+      margin: 12px 0;
+      border-left: 3.5px solid var(--accent);
+      background: var(--accent-bg);
+      border-top: 1px solid #bae6fd;
+      border-right: 1px solid #bae6fd;
+      border-bottom: 1px solid #bae6fd;
+      font-size: 9.25pt;
+    }
+
+    .callout.emerald {
+      border-left-color: var(--emerald);
+      background: var(--emerald-bg);
+      border-color: #a7f3d0;
+      border-left-width: 3.5px;
+    }
+
+    .callout.amber {
+      border-left-color: #d97706;
+      background: var(--amber-bg);
+      border-color: #fde68a;
+      border-left-width: 3.5px;
+    }
+
+    .callout.rose {
+      border-left-color: var(--rose);
+      background: var(--rose-bg);
+      border-color: #fecdd3;
+      border-left-width: 3.5px;
+    }
+
+    .callout-title {
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 3px;
+      font-size: 9.25pt;
+    }
+
+    .formula-box {
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: 9px;
+      padding: 12px 15px;
+      margin: 10px 0 12px 0;
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 8.4pt;
+      line-height: 1.55;
+      border: 1px solid #1e293b;
+    }
+
+    .formula-label {
+      font-size: 7.5pt;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: #38bdf8;
+      margin-bottom: 5px;
+      display: block;
+    }
+
+    .formula-note {
+      font-family: "Plus Jakarta Sans", sans-serif;
+      font-size: 8.25pt;
+      color: #94a3b8;
+      margin-top: 6px;
+      display: block;
+    }
+
+    /* Tables */
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 10px 0 14px 0;
+      font-size: 8.75pt;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    table.allow-split {
+      break-inside: auto;
+      page-break-inside: auto;
+    }
+
+    thead {
+      display: table-header-group;
+    }
+
+    tr {
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    th {
+      background: #0f172a;
+      color: #f8fafc;
+      text-align: left;
+      font-weight: 700;
+      font-size: 8pt;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      padding: 7px 10px;
+      border-bottom: 1px solid #1e293b;
+    }
+
+    td {
+      padding: 6.5px 10px;
+      border-bottom: 1px solid var(--border);
+      color: var(--ink-secondary);
+      vertical-align: top;
+    }
+
+    tbody tr:nth-child(even) td {
+      background: var(--surface-subtle);
+    }
+
+    tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    /* Numbered step blocks */
+    .steps {
+      list-style: none;
+      padding: 0;
+      margin: 10px 0 14px 0;
+    }
+
+    .steps li {
+      display: grid;
+      grid-template-columns: 26px 1fr;
+      gap: 10px;
+      align-items: start;
+      margin-bottom: 9px;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    .step-num {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: var(--ink);
+      color: #ffffff;
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 8.5pt;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-top: 1px;
+    }
+
+    .small-muted {
+      font-size: 8.25pt;
+      color: var(--ink-muted);
+    }
+
+    .swatch-bar {
+      display: flex;
+      gap: 4px;
+      margin-top: 6px;
+      align-items: center;
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 7.5pt;
+    }
+
+    .swatch {
+      height: 8px;
+      flex: 1;
+      border-radius: 4px;
+    }
+
+    /* Print Overrides */
+    @media print {
+      * {
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+
+      body {
+        background: #ffffff;
+      }
+
+      .screen-toolbar,
+      .no-print {
+        display: none !important;
+      }
+
+      .manual-sheet {
+        max-width: none;
+        margin: 0;
+        padding: 0;
+        box-shadow: none;
+        border-radius: 0;
+      }
+
+      .cover {
+        min-height: 9.6in;
+      }
+
+      a {
+        color: inherit;
+        text-decoration: none;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Screen-only toolbar -->
+  <div class="screen-toolbar no-print">
+    <div class="screen-toolbar-title">
+      <span>Tempest Wind — Complete User Manual</span>
+      <span class="screen-toolbar-sub">Print-Ready PDF Layout (Letter)</span>
+    </div>
+    <button type="button" class="print-btn" onclick="window.print()">
+      Print / Save as PDF
+    </button>
+  </div>
+
+  <main class="manual-sheet">
+
+    <!-- ==================== COVER PAGE ==================== -->
+    <section class="cover">
+      <div class="cover-hero">
+        <div class="cover-kicker">WeatherFlow Tempest · Technical Reference &amp; User Guide</div>
+        <h1 class="cover-title">Tempest Wind<br />User Manual</h1>
+        <p class="cover-subtitle">
+          Complete operating guide and meteorological physics reference for the Tempest Wind browser application: raw hardware register telemetry, automatic GPS &amp; OpenStreetMap microclimate calibration, Storm Center boundary-layer diagnostics, historical trend analytics, and local-first privacy.
+        </p>
+
+        <div class="cover-specs">
+          <div class="cover-spec-item">
+            <div class="cover-spec-label">Live Telemetry</div>
+            <div class="cover-spec-val">LIVE • 3s + 1m</div>
+          </div>
+          <div class="cover-spec-item">
+            <div class="cover-spec-label">Data Source</div>
+            <div class="cover-spec-val">Raw obs_st Only</div>
+          </div>
+          <div class="cover-spec-item">
+            <div class="cover-spec-label">Default Units</div>
+            <div class="cover-spec-val">US Imperial</div>
+          </div>
+          <div class="cover-spec-item">
+            <div class="cover-spec-label">Storage Model</div>
+            <div class="cover-spec-val">100% Browser Local</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="cover-body">
+        <div class="toc-heading">Manual Contents</div>
+        <div class="toc-grid">
+          <a class="toc-card" href="#ch1">
+            <div class="toc-num">SECTION 01</div>
+            <div class="toc-title">Quick Start &amp; Station Setup</div>
+            <p class="toc-desc">
+              Generating a Personal Access Token at tempestwx.com, Discover &amp; Connect, multi-station/device switching, and mobile home-screen installation.
+            </p>
+          </a>
+          <a class="toc-card" href="#ch2">
+            <div class="toc-num">SECTION 02</div>
+            <div class="toc-title">GPS &amp; Map Microclimate Calibration</div>
+            <p class="toc-desc">
+              17-point Open-Meteo elevation relief scan, 200 m OSM obstructions, WMO log-law AGL height up to 30 m, 8-sector compass, True North, Rain Gauge &amp; Cold Pool.
+            </p>
+          </a>
+          <a class="toc-card" href="#ch3">
+            <div class="toc-num">SECTION 03</div>
+            <div class="toc-title">Live Dashboard &amp; Telemetry</div>
+            <p class="toc-desc">
+              Exact rapid_wind &amp; obs_st register mapping (zero NearCast), US Imperial conversions, Heat Map vs. Wedges polar wind roses, and Microclimate vs. Pure NWS Feels Like.
+            </p>
+          </a>
+          <a class="toc-card" href="#ch4">
+            <div class="toc-num">SECTION 04</div>
+            <div class="toc-title">Storm Center &amp; Boundary Layer Physics</div>
+            <p class="toc-desc">
+              Multi-window pressure trends, strict cold front detection, LCL Cloud Base (Est. ft), Wet-Bulb, Cooling ΔT, wintry phase risk, and Two-Stage Valley Cold Pool triggers.
+            </p>
+          </a>
+          <a class="toc-card" href="#ch5">
+            <div class="toc-num">SECTION 05</div>
+            <div class="toc-title">History &amp; Wind Alerts</div>
+            <p class="toc-desc">
+              Touch-scrubbing charts, dual Raw + 10m Open Overlay wind trends, 24h/7d/30d/Custom windows, 14-column CSV export, and graduated gust &amp; lightning alerts.
+            </p>
+          </a>
+          <a class="toc-card" href="#ch6">
+            <div class="toc-num">SECTION 06</div>
+            <div class="toc-title">Privacy &amp; Local Storage</div>
+            <p class="toc-desc">
+              Local-only localStorage architecture, complete external API inventory, zero telemetry or tracking servers, and one-click credential clearing.
+            </p>
+          </a>
+        </div>
+
+        <div class="callout emerald" style="margin-top: 20px; margin-bottom: 0;">
+          <div class="callout-title">Strict Zero-NearCast &amp; Zero-Placeholder Guarantee</div>
+          Tempest Wind connects directly to your Tempest hardware streams (<code>rapid_wind</code> and <code>obs_st</code>) and intentionally ignores WeatherFlow NearCast smoothed rain registers (<code>obs_st[18]</code>). Before a Personal Access Token is connected, every telemetry readout across Dashboard, Storm Center, History, and Wind Alerts displays <code>--</code> with a neutral <code>1.00x</code> default Rain Gauge Trim.
+        </div>
+      </div>
+
+      <div class="cover-footer">
+        <span>Navigation Tabs: <strong>Dashboard</strong> · <strong>Storm Center</strong> · <strong>History &amp; Trends</strong> · <strong>Wind Alerts</strong> · <strong>Settings</strong></span>
+        <span>Tip: Press <code>Ctrl/Cmd + P</code> → <strong>Save as PDF</strong></span>
+      </div>
+    </section>
+
+    <!-- ==================== CHAPTER 1 ==================== -->
+    <section id="ch1" class="chapter page-break">
+      <div class="chapter-header">
+        <div class="chapter-kicker">Section 01 · Getting Started</div>
+        <h1>Quick Start &amp; Station Setup</h1>
+      </div>
+
+      <p>
+        Tempest Wind runs entirely inside any modern desktop or mobile web browser with no account registration, no intermediary cloud backend, and no pre-filled credentials. Connecting your own WeatherFlow Tempest weather station takes less than two minutes.
+      </p>
+
+      <h2>1.1 Creating a WeatherFlow Personal Access Token</h2>
+      <p>
+        To read live WebSocket packets and historical observations from your station, WeatherFlow requires a Personal Access Token (PAT) tied to your Tempest account.
+      </p>
+      <ol class="steps">
+        <li>
+          <span class="step-num">1</span>
+          <div>
+            Sign in to your WeatherFlow account at <strong>https://tempestwx.com</strong> using a desktop or mobile browser.
+          </div>
+        </li>
+        <li>
+          <span class="step-num">2</span>
+          <div>
+            Open <span class="ui-pill">Settings</span> → <span class="ui-pill">Data Authorizations</span> → <span class="ui-pill sky">Create Token</span>.
+          </div>
+        </li>
+        <li>
+          <span class="step-num">3</span>
+          <div>
+            Give the token a descriptive label (for example, <em>Tempest Wind Web</em>) and copy the generated 36-character UUID token. If you accidentally copy a leading <code>Bearer </code> prefix, Tempest Wind automatically strips it during authentication.
+          </div>
+        </li>
+      </ol>
+
+      <h2>1.2 Connecting via Settings → Discover &amp; Connect</h2>
+      <ol class="steps">
+        <li>
+          <span class="step-num">1</span>
+          <div>
+            Open Tempest Wind and select the <span class="ui-pill">Settings</span> tab in the top navigation bar.
+          </div>
+        </li>
+        <li>
+          <span class="step-num">2</span>
+          <div>
+            In the <strong>WeatherFlow Tempest Connection</strong> card, paste your token into the <strong>WeatherFlow Personal Access Token</strong> field. Use the eye icon to toggle token visibility if needed.
+          </div>
+        </li>
+        <li>
+          <span class="step-num">3</span>
+          <div>
+            Click <span class="ui-pill sky">Discover &amp; Connect</span>. The app queries <code>https://swd.weatherflow.com/swd/rest/stations</code> directly from your browser and automatically populates:
+            <strong>Station Name</strong>, <strong>Station ID</strong>, <strong>Tempest Device ID</strong>, <strong>Sensor Serial</strong>, <strong>GPS Latitude</strong>, <strong>GPS Longitude</strong>, <strong>Station Elevation (m)</strong>, and <strong>Mounting Height AGL (m)</strong>.
+          </div>
+        </li>
+        <li>
+          <span class="step-num">4</span>
+          <div>
+            Immediately after station discovery, Tempest Wind automatically executes <strong>GPS Topographic &amp; Map Feature Auto-Calibration</strong>, backfills 24 hours of raw <code>obs_st</code> observations, and opens a live WebSocket stream (<code>LIVE • 3s</code>) on the <span class="ui-pill">Dashboard</span>.
+          </div>
+        </li>
+      </ol>
+
+      <h2>1.3 Switching Between Multiple Stations or Tempest Devices</h2>
+      <p>
+        During discovery, Tempest Wind inspects every station returned on your WeatherFlow account and enumerates <strong>all Tempest sensor units</strong> (<code>device_type === "ST"</code>)—including multiple Tempest sensors installed on the same station (for example, a rooftop unit and a backyard ground-level unit).
+      </p>
+      <div class="card">
+        <div class="card-title">Select Station / Device Dropdown</div>
+        <p style="margin-bottom: 6px;">
+          Whenever your account contains more than one station or Tempest device, a <strong>Select Station / Device</strong> dropdown automatically appears inside <strong>Settings → WeatherFlow Tempest Connection</strong> (and auto-populates on future visits whenever a saved token is present).
+        </p>
+        <ul style="margin-bottom: 0;">
+          <li>Each entry displays: <strong>Station Name · Device Name / Serial (Station ID · Device ID · Mounting Height AGL)</strong>.</li>
+          <li>Selecting a different unit cleanly clears cached telemetry buffers from the previous sensor, updates elevation and AGL height, re-subscribes the WebSocket to the newly chosen <code>device_id</code>, backfills 24 hours of history, and re-runs GPS calibration for the unit's coordinates.</li>
+        </ul>
+      </div>
+
+      <h2>1.4 Installing as a Mobile Home-Screen App Shortcut</h2>
+      <p>
+        The responsive interface includes a compact mobile tab bar and touch-scrubbing charts designed for quick phone access. You can pin it to your home screen for one-tap launching:
+      </p>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title">Android (Google Chrome)</div>
+          <ol style="margin-bottom: 0; padding-left: 18px;">
+            <li>Open the Tempest Wind web app URL in Chrome.</li>
+            <li>Tap the three-dot menu (<strong>⋮</strong>) in the upper-right corner.</li>
+            <li>Tap <strong>Add to Home screen</strong> → <strong>Add</strong> (or <strong>Install</strong>).</li>
+            <li>Launch from your home screen icon; your saved PAT and calibration persist in Chrome storage.</li>
+          </ol>
+        </div>
+        <div class="card">
+          <div class="card-title">iPhone &amp; iPad (Safari)</div>
+          <ol style="margin-bottom: 0; padding-left: 18px;">
+            <li>Open the Tempest Wind web app URL in Safari.</li>
+            <li>Tap the <strong>Share</strong> icon (square with upward arrow) on the bottom toolbar.</li>
+            <li>Scroll down and tap <strong>Add to Home Screen</strong> → <strong>Add</strong>.</li>
+            <li>Tap the new home-screen icon for clean app-like access.</li>
+          </ol>
+        </div>
+      </div>
+
+      <h2>1.5 Navigation &amp; Display Preferences</h2>
+      <p>
+        The sticky header exposes five primary views—<span class="ui-pill">Dashboard</span>, <span class="ui-pill">Storm Center</span>, <span class="ui-pill">History &amp; Trends</span>, <span class="ui-pill">Wind Alerts</span>, and <span class="ui-pill">Settings</span>—alongside a <span class="ui-pill">Light / Dark</span> theme toggle (defaulting to Dark mode for high-contrast telemetry). In <strong>Settings → Alerts, Notifications &amp; Display</strong>, you can also switch the default wind unit (<span class="ui-pill">mph</span> or <span class="ui-pill">kt</span>) and customize the live compass pointer color across six presets (Sky, Emerald, Amber, Crimson, Indigo, White).
+      </p>
+    </section>
+
+    <!-- ==================== CHAPTER 2 ==================== -->
+    <section id="ch2" class="chapter page-break">
+      <div class="chapter-header">
+        <div class="chapter-kicker">Section 02 · Site Aerodynamics &amp; Microclimate Model</div>
+        <h1>GPS &amp; Map Microclimate Calibration</h1>
+      </div>
+
+      <p>
+        Backyard Tempest sensors rarely sit in an unobstructed WMO airport clearing at exactly 10 meters (33 ft) above flat grass. Tempest Wind implements a neutral atmospheric boundary-layer model (WMO / Wieringa roughness and log-law profile transfer) driven automatically by your station's exact GPS coordinates, official elevation, mounting height, surrounding topography, and nearby structures or trees.
+      </p>
+
+      <h2>2.1 Official Station Elevation &amp; Mounting Height (AGL)</h2>
+      <ul>
+        <li>
+          <strong>Primary Elevation Baseline:</strong> Auto-calibration prioritizes your station's official WeatherFlow elevation (<code>station_meta.elevation</code> / <code>station.elevation</code>) as the reference elevation for both sea-level barometric pressure reduction and topographic relief deltas. The Open-Meteo Digital Elevation Model (DEM) value at the station coordinate is stored separately and displayed as <code>DEM ref</code> in the Topographic Summary Strip if it differs by ≥ 1 m (and used only as a fallback when WeatherFlow elevation is missing).
+        </li>
+        <li>
+          <strong>Sensor Mounting Height (AGL):</strong> Read automatically from <code>device_meta.agl</code> during discovery and manually editable in <strong>Settings → True North Offset, Mounting Height &amp; Valley Cold Pool</strong> from <strong>1.5 m to 30 m (Max 30 m / 100 ft)</strong>. If omitted, the engine assumes the WMO standard <code>10.0 m</code>.
+        </li>
+      </ul>
+
+      <div class="formula-box">
+        <span class="formula-label">WMO / Wieringa Log-Law Profile &amp; Sector Transfer Factor</span>
+        z_eff = max(clamp(AGL_m, 1.5, 30.0), 2.6 × z₀)<br />
+        ProfileTransfer = [ ln(10 / 0.03) / ln(60 / 0.03) ] × [ ln(60 / z₀) / ln(z_eff / z₀) ]   (clamped 0.82–1.85)<br />
+        WakeShelter     = 1 / (1 − clamp(0.18 × opticalSolidity × proximityWeight, 0.0, 0.30))<br />
+        SectorAutoMult  = clamp(ProfileTransfer × WakeShelter × TopographicReliefFactor, 0.80, 2.00)
+        <span class="formula-note">Blending height z_b = 60 m; WMO open-terrain roughness z₀_open = 0.03 m. Gusts use turbulence-damped scaling (0.55–0.88) so turbulent wakes do not over-inflate estimated 10 m peak gusts.</span>
+      </div>
+
+      <h2>2.2 17-Point Open-Meteo Multi-Radius Topographic Scan</h2>
+      <p>
+        Clicking <span class="ui-pill sky">Discover &amp; Connect</span> or <span class="ui-pill emerald">Run / Re-run GPS Auto-Calibration</span> queries the Open-Meteo Elevation API for <strong>17 coordinates</strong> in a single batched request: the station's exact <code>(lat, lon)</code> plus 8 compass bearings (<code>N, NE, E, SE, S, SW, W, NW</code>) sampled at both <strong>1.0 km</strong> and <strong>3.0 km</strong> radii. For each sector, elevation deltas <code>Δz₁ = z(1 km) − z_station</code> and <code>Δz₃ = z(3 km) − z_station</code> classify the sector's <strong>Macro Terrain</strong>:
+      </p>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Macro Terrain Classification</th>
+            <th>Elevation Delta Criterion (Δz)</th>
+            <th>Base Roughness (z₀)</th>
+            <th>Aerodynamic Effect</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Mountain / Ridge</strong></td>
+            <td><code>max(Δz₁, Δz₃) &gt; +45 m</code></td>
+            <td><code>0.14 m</code></td>
+            <td>Terrain sheltering boost (<code>+6%</code> to <code>+32%</code> via upwind slope)</td>
+          </tr>
+          <tr>
+            <td><strong>Rolling Hills</strong></td>
+            <td><code>+15 m ≤ max(Δz₁, Δz₃) ≤ +45 m</code></td>
+            <td><code>0.08 m</code></td>
+            <td>Moderate relief factor (<code>+2%</code> to <code>+14%</code> via upwind slope)</td>
+          </tr>
+          <tr>
+            <td><strong>Exposed Ridge / Hilltop</strong></td>
+            <td><code>min(Δz₁, Δz₃) &lt; -20 m</code></td>
+            <td><code>0.03 m</code></td>
+            <td>Crest speed-up reduction (<code>-1%</code> to <code>-10%</code> toward flat 10 m)</td>
+          </tr>
+          <tr>
+            <td><strong>Open Plain</strong></td>
+            <td>Within <code>-20 m</code> to <code>+15 m</code></td>
+            <td><code>0.03 m</code></td>
+            <td>Neutral topographic factor (<code>1.00×</code>)</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2>2.3 OpenStreetMap 200 m Local Building &amp; Tree Scan</h2>
+      <p>
+        In parallel with Open-Meteo, Tempest Wind queries the OpenStreetMap Overpass API within a <strong>200 m radius</strong> for mapped buildings (<code>building</code>) and wooded polygons (<code>natural=wood</code>, <code>landuse=forest</code>), plus individual mapped trees (<code>natural=tree</code>) within <strong>120 m</strong> (ignoring features centered &lt; 5 m from the sensor mount). Each compass sector is assigned a <strong>Local Obstruction</strong> and <strong>Proximity</strong> (<strong>Close / Tall</strong> fetch weight <code>1.00</code> vs. <strong>Far / Low</strong> fetch weight <code>0.38</code>):
+      </p>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Local Obstruction Type</th>
+            <th>OSM Detection Rule</th>
+            <th>Close / Tall Cutoff</th>
+            <th>Roughness Δz₀ &amp; Solidity</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Dense Tree Line</strong></td>
+            <td>≥ 2 wooded polygons, or ≥ 1 within 95 m</td>
+            <td><code>≤ 65 m</code></td>
+            <td><code>+0.45 m</code> · solidity <code>0.72</code></td>
+          </tr>
+          <tr>
+            <td><strong>Scattered Trees</strong></td>
+            <td>1 wooded polygon (&gt; 95 m) or ≥ 2 mapped trees</td>
+            <td><code>≤ 55 m</code></td>
+            <td><code>+0.18 m</code> · solidity <code>0.35</code></td>
+          </tr>
+          <tr>
+            <td><strong>Neighbor's House / Roofline</strong></td>
+            <td>≥ 1 building within 140 m</td>
+            <td><code>≤ 45 m</code></td>
+            <td><code>+0.25 m</code> · solidity <code>0.55</code></td>
+          </tr>
+          <tr>
+            <td><strong>None / Open</strong></td>
+            <td>No qualifying nearby OSM structures or woods</td>
+            <td>N/A</td>
+            <td><code>+0.00 m</code> · solidity <code>0.00</code></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <p class="small-muted">
+        If Overpass times out (7.5 s timeout) or is rate-limited, calibration completes gracefully as a terrain-only scan. To re-scan topography without overwriting hand-tuned backyard trees or fences, check <strong>Preserve my manual local obstructions (skip OSM 200 m building/tree overwrite)</strong> before clicking <span class="ui-pill emerald">Re-run GPS Auto-Calibration</span>.
+      </p>
+
+      <h2>2.4 8-Direction Site Compass, True North, Rain Gauge &amp; Cold Pool</h2>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title">8-Direction Site Compass Calibration</div>
+          <p style="margin-bottom: 6px;">
+            Located in <strong>Settings</strong>, the interactive 8-wedge radial compass color-codes each sector by its effective 10 m multiplier (<code>0.80×</code> to <code>2.00×</code>). Tap any sector (<code>N</code> through <code>NW</code>) to inspect its GPS 1 km / 3 km elevation deltas, OSM summary, roughness <code>z₀</code>, and gust turbulence factor—or override Macro Terrain, Local Obstruction, Proximity, or a direct Manual Multiplier. Click <span class="ui-pill">Reset to Neutral</span> to restore all sectors, Open-Terrain Trim, and Rain Gauge Trim to <code>1.00×</code>.
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-title">True North Offset (-180° to +180°)</div>
+          <p style="margin-bottom: 6px;">
+            If your Tempest mount arrow is rotated slightly off True North (or aligned to magnetic north without declination adjustment), drag the <strong>True North Offset</strong> slider between <code>-180°</code> and <code>+180°</code> (step <code>1°</code>). The correction rotates live rapid-wind bearings, wind roses, cached samples, and 8-sector aerodynamic lookups instantaneously.
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-title">Rain Gauge Calibration (0.80× to 1.30×)</div>
+          <p style="margin-bottom: 6px;">
+            Directly scales raw Tempest haptic rain register accumulations (<code>obs_st[12]</code>) and rates against a co-located CoCoRaHS or tipping-bucket reference gauge. Defaults strictly to <strong>1.00×</strong> (Neutral) and stays synchronized between <strong>Settings → Rain Gauge Calibration Multiplier</strong>, Dashboard's <strong>Gauge-Calibrated Rain</strong> card, Storm Center, and History CSV exports.
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-title">Valley Cold Pool Controls</div>
+          <p style="margin-bottom: 6px;">
+            Auto-enabled during GPS calibration <em>only</em> for enclosed valley basins where surrounding terrain rises <strong>&gt; +30 m (~100 ft) across at least 3 compass directions</strong> AND <strong>fewer than 4 directions</strong> drop &lt; -20 m as Exposed Ridge / Hilltop (preventing false triggers on hilltops). You can toggle it manually anytime and adjust all three sliders directly beneath the checkbox: <strong>Ridge Relief</strong> (<code>50–1,500 ft</code>), <strong>Calm Wind Limit</strong> (<code>1.0–10.0 mph</code>, synced to active unit), and <strong>Dew Pt Spread</strong> (<code>1.0–8.0°F</code>).
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== CHAPTER 3 ==================== -->
+    <section id="ch3" class="chapter page-break">
+      <div class="chapter-header">
+        <div class="chapter-kicker">Section 03 · Real-Time Instrumentation</div>
+        <h1>Live Dashboard &amp; Telemetry</h1>
+      </div>
+
+      <p>
+        The <span class="ui-pill">Dashboard</span> displays real-time wind velocity, directional distribution, 10 m open-terrain estimates, thermal comfort, and environmental sensors streamed directly over WebSocket from <code>wss://ws.weatherflow.com/swd/data</code> using strictly raw Tempest hardware packets.
+      </p>
+
+      <h2>3.1 Raw Hardware Register Mapping (Zero NearCast)</h2>
+      <p>
+        Tempest Wind subscribes to <code>listen_rapid_start</code> (3-second ultrasonic wind bursts, shown as <span class="ui-pill emerald">LIVE • 3s</span>) and <code>listen_start</code> (1-minute full sensor observations <code>obs_st</code>, instant rain onset <code>evt_precip</code>, and instant lightning strikes <code>evt_strike</code>). WeatherFlow NearCast rain values (<code>obs_st[18]</code>) are deliberately ignored.
+      </p>
+
+      <table class="allow-split">
+        <thead>
+          <tr>
+            <th>Packet / Register</th>
+            <th>Raw Hardware Unit</th>
+            <th>US Imperial Conversion &amp; Processing</th>
+            <th>Dashboard / Engine Usage</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>rapid_wind[0..2]</code></td>
+            <td>Epoch s, m/s, deg</td>
+            <td><code>m/s × 2.23693629 → mph</code>; <code>dir + TrueNorthOffset</code></td>
+            <td>Live Compass Dial needle, 3s speed arc, Recent Gust Trace</td>
+          </tr>
+          <tr>
+            <td><code>obs_st[1, 2, 3]</code></td>
+            <td>Lull, Avg, Gust (m/s)</td>
+            <td><code>m/s × 2.23693629 → mph</code> (sanity cap 120 mph)</td>
+            <td>Peak Gust, Lull, 1m Avg tiles, 10m Open model, History</td>
+          </tr>
+          <tr>
+            <td><code>obs_st[4]</code></td>
+            <td>Wind Direction (deg)</td>
+            <td>Normalized <code>0–360°</code> + True North offset</td>
+            <td>Wind roses, exposure sector lookup, frontal wind shifts</td>
+          </tr>
+          <tr>
+            <td><code>obs_st[6]</code></td>
+            <td>Station Pressure (mb)</td>
+            <td>WMO hypsometric reduction via official station elev → <code>mb × 0.02953 inHg</code></td>
+            <td>Pressure tile, 3h ΔP, Barometric Fall Watch, Moist Air Density</td>
+          </tr>
+          <tr>
+            <td><code>obs_st[7, 8]</code></td>
+            <td>Air Temp (°C), RH (%)</td>
+            <td><code>°C × 9/5 + 32 → °F</code>; RH clamped <code>0–100%</code></td>
+            <td>Temperature, Humidity, Dew Point, Wet-Bulb, Feels Like</td>
+          </tr>
+          <tr>
+            <td><code>obs_st[9, 10, 11]</code></td>
+            <td>Lux, UV, Solar (W/m²)</td>
+            <td>Direct integer / decimal hardware readouts</td>
+            <td>UV &amp; Solar tile, clear-sky cover ratio, Cold Pool night check</td>
+          </tr>
+          <tr>
+            <td><code>obs_st[12]</code></td>
+            <td>Raw Haptic Rain (mm)</td>
+            <td><code>mm × 0.0393701 → in</code>; rate = <code>rainIn × 60 in/hr</code></td>
+            <td>Rain Today (midnight sum), Gauge-Calibrated Rain (× Trim)</td>
+          </tr>
+          <tr>
+            <td><code>obs_st[14, 15]</code></td>
+            <td>Strike Dist (km), Count</td>
+            <td><code>km × 0.621371 → mi</code> (validated <code>0 &lt; km ≤ 100</code>)</td>
+            <td>Storm Center Lightning Radar &amp; proximity warnings</td>
+          </tr>
+          <tr>
+            <td><code>obs_st[16]</code></td>
+            <td>Battery Voltage (V)</td>
+            <td><code>&lt; 2.40 V</code> Low Voltage; <code>≥ 2.55 V</code> &amp; <code>≥ 120 W/m²</code> Solar Charging</td>
+            <td>Sensor Power health tile</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="formula-box">
+        <span class="formula-label">WMO Hypsometric Sea-Level Pressure Reduction &amp; Moist Air Density</span>
+        P_sl(mb) = P_station × [ 1 − (0.0065 × elev_m) / (T_c + 0.0065 × elev_m + 273.15) ]^(−5.257)<br />
+        P_sl(inHg) = P_sl(mb) × 0.02953<br />
+        ρ (kg/m³) = (P_dry / (287.058 × T_K)) + (P_vapor / (461.495 × T_K))
+        <span class="formula-note">Active wind unit toggles cleanly between mph and knots (1 mph = 0.868976 kt) across all tiles, gauges, charts, alerts, and Settings sliders.</span>
+      </div>
+
+      <h2>3.2 Hero Compass Dial, 10m Open-Terrain Card &amp; Sensor Grid</h2>
+      <ul>
+        <li>
+          <strong>All-in-One Circular Compass Dial:</strong> Animates continuously across the 359° → 0° boundary with a perimeter sustained-wind arc, amber peak-gust arc, Beaufort description, and top-right <span class="ui-pill">Raw | 10m</span> and <span class="ui-pill">mph | kt</span> pill toggles. Switching to <strong>10m</strong> scales the dial, <strong>Peak Gust / Lull / 1m Avg</strong> tiles, and the <strong>Recent Gust History Bar</strong> (with red threshold line) into estimated 10 m open-terrain speeds.
+        </li>
+        <li>
+          <strong>Open-Terrain 10m Wind Card:</strong> Shows the active directional sector badge (e.g., <em>NW Ridge · Trees</em>), base multiplier, <strong>Est. 10m Sustained</strong> and <strong>Est. 10m Peak Gust</strong> with delta vs. raw, and a live <strong>Open-Terrain Trim</strong> slider (<code>0.80×</code> to <code>1.30×</code>) for fine-tuning against a nearby airport METAR.
+        </li>
+        <li>
+          <strong>24h Gust &amp; Wind Distribution:</strong> Interactive histogram comparing the past 24 hours across wind speed bins with independent <span class="ui-pill">Gusts | Sustained</span> and <span class="ui-pill">Raw | 10m</span> switches.
+        </li>
+        <li>
+          <strong>Station Sensors &amp; Conditions (2×3 Grid):</strong> Displays <strong>Temperature</strong>, <strong>Pressure</strong> (with trend and moist air density in <code>kg/m³</code>), <strong>Humidity</strong> (with Dew Point), <strong>UV &amp; Solar</strong> (with calculated Sky Cover: Night, Overcast, Mostly Cloudy, Partly Cloudy, Mostly Clear, Clear), <strong>Rain Today</strong> (with live phase badge), and <strong>Sensor Power</strong>, followed by the <strong>Gauge-Calibrated Rain</strong> card.
+        </li>
+      </ul>
+
+      <h2>3.3 Polar Wind Roses: Heat Map vs. Wedges</h2>
+      <p>
+        Both the Dashboard's <strong>Live Rolling Wind Rose</strong> (<span class="ui-pill">1h | 3h</span>) and the History tab's <strong>Historical Wind Rose</strong> default to a smooth polar <strong>Heat Map</strong> with a one-tap <span class="ui-pill">Heat Map | Wedges</span> toggle:
+      </p>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title">Heat Map Mode (Default)</div>
+          <p style="margin-bottom: 6px;">
+            Accumulates wind bearings and speeds onto a <code>72 × 36</code> polar grid (5° angular × radial speed resolution) smoothed with a two-pass circular/radial Gaussian filter. A live directional vector needle overlays the current 3-second wind bearing.
+          </p>
+          <div class="swatch-bar">
+            <span>&lt;8 mph</span>
+            <div class="swatch" style="background: linear-gradient(90deg, #10b981, #06b6d4);"></div>
+            <span>8–18</span>
+            <div class="swatch" style="background: linear-gradient(90deg, #0ea5e9, #2563eb);"></div>
+            <span>18+ mph</span>
+            <div class="swatch" style="background: linear-gradient(90deg, #f59e0b, #ef4444);"></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-title">Wedges Mode</div>
+          <p style="margin-bottom: 0;">
+            Renders classic 16-compass-point directional wedges (<code>N, NNE, NE, ... NNW</code>) sized proportionally by sector frequency or peak gust intensity so prevailing corridors and crosswind shifts can be inspected at a glance.
+          </p>
+        </div>
+      </div>
+
+      <h2>3.4 Feels Like Index: Microclimate vs. Pure NWS Toggle</h2>
+      <p>
+        In the header of the <strong>Wind Chill / Heat Index / Feels Like Index</strong> card, a persistent <span class="ui-pill sky">Microclimate</span> | <span class="ui-pill">Pure NWS</span> segmented toggle lets you compare ground-level microclimate feel against official National Weather Service equations:
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>Mode</th>
+            <th>Wind Input</th>
+            <th>Active Formula &amp; Ground-Level Offset</th>
+            <th>Best Use Case</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Microclimate</strong><br /><span class="small-muted">(Default)</span></td>
+            <td>10m Open-Terrain Est. Wind</td>
+            <td>
+              Standard NWS Wind Chill (<code>T ≤ 50°F, wind &gt; 3.0 mph</code>) or Rothfusz Heat Index (<code>T ≥ 80°F, RH ≥ 40%</code>) <strong>plus</strong> relief-scaled Valley Cold Pool offset (<code>-2.0°F</code> to <code>-3.5°F</code> when solar <code>&lt; 25 W/m²</code> and dry, tapering linearly to <code>0°F</code> from <code>5.5</code> to <code>10.5 mph</code>). Cool low-sun conditions (<code>&lt; 65°F</code>) are strictly prevented from inflating above air temperature.
+            </td>
+            <td>True perceived outdoor chill in sheltered yards, hollows, and valley floors on calm nights.</td>
+          </tr>
+          <tr>
+            <td><strong>Pure NWS</strong></td>
+            <td>Raw Station 1m Wind</td>
+            <td>
+              Strict NWS Wind Chill (<code>35.74 + 0.6215T − 35.75V^0.16 + 0.4275TV^0.16</code>) when <code>T ≤ 50°F</code> &amp; <code>V &gt; 3.0 mph</code>, or NWS Rothfusz Heat Index when <code>T ≥ 80°F</code> &amp; <code>RH ≥ 40%</code>; outside those bounds reports exact air temperature (<em>No wind chill</em>) with zero valley offset.
+            </td>
+            <td>Direct comparison against official NWS / airport ASOS observations.</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- ==================== CHAPTER 4 ==================== -->
+    <section id="ch4" class="chapter page-break">
+      <div class="chapter-header">
+        <div class="chapter-kicker">Section 04 · Severe Weather &amp; Atmospheric Thermodynamics</div>
+        <h1>Storm Center &amp; Boundary Layer Physics</h1>
+      </div>
+
+      <p>
+        The <span class="ui-pill">Storm Center</span> aggregates rolling raw <code>obs_st</code> history across five selectable windows (<span class="ui-pill">1h</span>, <span class="ui-pill">3h</span>, <span class="ui-pill">6h</span>, <span class="ui-pill">12h</span> default, and <span class="ui-pill">24h</span>), combining a synced <strong>Storm Condition Status Banner</strong> (Quiet / Watch / Warning), <strong>Calibrated Rain (Gauge Est.)</strong> card, <strong>Precipitation Type &amp; Phase Analysis</strong> engine, <strong>Active Storm Alert</strong> quick-control card (with arm/disarm switch and inline <code>− / +</code> Peak Gust stepper), <strong>Barometer &amp; Storm Wind Totals</strong>, and an expandable <strong>Lightning Strike Radar</strong>.
+      </p>
+
+      <h2>4.1 Multi-Window Pressure Trends &amp; Strict Cold Front Detection</h2>
+      <p>
+        The <strong>Barometer &amp; Storm Wind Totals</strong> card tracks live sea-level pressure, <strong>3h Pressure Δ</strong> (triggering <strong>Barometric Fall Watch</strong> whenever <code>3h ΔP ≤ -0.06 inHg</code>), window Peak Gust, 10 m Est Peak, Mean Wind, and Temp Δ. Inside it, the <strong>Air-Mass &amp; Cold Front Detector</strong> evaluates circular vector-mean wind shifts (early vs. recent third of the window), smoothed dew point change (<code>ΔTd</code>), and barometric trough inflection:
+      </p>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Frontal Regime</th>
+            <th>Strict Physical Trigger Criteria</th>
+            <th>Meteorological Interpretation</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="ui-pill rose">Active Storm Front</span></td>
+            <td>
+              Requires <strong>all four</strong> simultaneously:<br />
+              1. Dew point <strong>drop</strong> <code>ΔTd ≤ -3.0°F</code> (never a dew point rise)<br />
+              2. Sustained wind shift <code>≥ 45°</code> (veering or backing)<br />
+              3. Barometric fall-then-rise trough (drop <code>≤ -0.04 inHg</code> then rebound <code>≥ +0.04 inHg</code>)<br />
+              4. Gust surge (peak <code>≥ 18 mph</code> or surge <code>≥ 9 mph</code>)
+            </td>
+            <td>Confirmed cold front / squall line passage with dry-air intrusion and post-trough pressure recovery. Eliminates false alarms from diurnal pressure tides or warm moist advection.</td>
+          </tr>
+          <tr>
+            <td><span class="ui-pill indigo">Quiet / Light-Wind Frontal Shift</span></td>
+            <td>
+              (Shift <code>≥ 30°</code> &amp; <code>ΔTd ≤ -3.0°F</code>) OR (trough inflection &amp; shift <code>≥ 25°</code> &amp; <code>ΔTd ≤ -2.0°F</code>) OR (shift <code>≥ 45°</code> &amp; <code>ΔTd ≤ -2.0°F</code> under light winds <code>&lt; 10 mph</code>)
+            </td>
+            <td>Dry air-mass boundary or weak cold front passing without severe wind gusts.</td>
+          </tr>
+          <tr>
+            <td><span class="ui-pill amber">Approaching Front</span></td>
+            <td><code>3h ΔP ≤ -0.05 inHg</code> OR hourly barometric rate <code>≤ -0.020 inHg/hr</code></td>
+            <td>Sustained pre-frontal pressure falls ahead of an approaching trough.</td>
+          </tr>
+          <tr>
+            <td><span class="ui-pill">Steady Air Mass</span></td>
+            <td>None of the above criteria met</td>
+            <td>No active frontal boundary detected in the selected window.</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2>4.2 Wet-Bulb, Dew Point, Cooling ΔT &amp; LCL Cloud Base</h2>
+      <p>
+        The <strong>Precipitation Type &amp; Phase Analysis</strong> card displays four core thermodynamic metrics side by side—<strong>AIR TEMP</strong>, <strong>WET BULB</strong>, <strong>DEW POINT</strong>, and <strong>COOLING ΔT</strong>—plus the estimated Lifted Condensation Level (<strong>Cloud Base</strong>) and dew point spread.
+      </p>
+
+      <div class="formula-box">
+        <span class="formula-label">Core Thermodynamic Equations</span>
+        Dew Point (Magnus-Tetens):  γ = ln(RH/100) + (17.625 × T_c)/(243.04 + T_c);  Td_c = (243.04 × γ)/(17.625 − γ)<br />
+        Wet-Bulb (Stull 2011):      Tw_c = T·atan(0.151977√(RH+8.313659)) + atan(T+RH) − atan(RH−1.676331)<br />
+                                           + 0.00391838·RH^1.5·atan(0.023101·RH) − 4.686035 − P_altitude_adj<br />
+        Cooling ΔT (Evap. Margin):  ΔT = max(0, AirTemp_°F − WetBulb_°F)<br />
+        LCL Cloud Base (Espy):      CloudBase_ft = max(0, round( (max(0, T_°F − Td_°F) / 4.4) × 1000 ))
+        <span class="formula-note">Cloud Base is strictly clamped ≥ 0 ft and formatted as "Est. X,XXX ft" (never a tilde "~" that could resemble a negative sign on mobile screens): &lt;1,000 ft Fog/Near Surface · 1,000–2,999 ft Low Ceiling · 3,000–6,499 ft Mid-Level Deck · ≥6,500 ft Clear/High Base.</span>
+      </div>
+
+      <h2>4.3 Wintry Mix, Freeze Phase Risk &amp; Surface Hazards</h2>
+      <p>
+        Even when the haptic sensor is dry, the status pill reports both current precipitation state and potential phase (e.g., <span class="ui-pill sky">Dry • Potential: Pure Rain</span> or <span class="ui-pill indigo">Dry • Potential: Wintry Mix / Sleet Risk</span>), backed by a detailed <strong>PHASE SHIFT &amp; TRANSITION FORECAST</strong> callout box:
+      </p>
+      <ul>
+        <li><strong>Freezing Rain Risk:</strong> Sub-freezing trapped surface air (<code>≤ 32.0°F</code>) beneath an elevated warm nose (<code>Tw &gt; 32.5°F</code>) with active cold-pool trapping.</li>
+        <li><strong>Snow / Freezing Profile:</strong> Sub-freezing boundary column (effective air <code>≤ 32.5°F</code> and wet-bulb <code>≤ 31.8°F</code>).</li>
+        <li><strong>Wintry Mix / Sleet Risk:</strong> Marginal profile (effective air <code>≤ 35.5°F</code> and wet-bulb <code>≤ 33.2°F</code>) where evaporative cooling (<code>ΔT</code>) can drag near-surface temperatures down to freezing during heavier bursts.</li>
+        <li><strong>Cold Rain / Pure Rain:</strong> Cold Rain when <code>Air ≤ 40.5°F</code> &amp; <code>Tw ≤ 36.5°F</code>; Pure Rain above those thresholds.</li>
+        <li><strong>Surface Hazards:</strong> <strong>Black Ice Risk</strong> triggers when wet ground (12h rain <code>≥ 0.02 in</code> or active rain) coincides with <code>Air ≤ 33.0°F</code> (or basin-cooled surface <code>≤ 31.8°F</code>). <strong>Frost Risk</strong> triggers on dry, calm, low-solar nights with narrow dew-point spread and <code>Td ≤ 35.0°F</code>. Active haptic rain strictly suppresses "Clear Radiational Cooling" and switches the regime to <em>Saturated / Evaporative Cooling</em>.</li>
+      </ul>
+
+      <h2>4.4 Two-Stage Valley Cold Pool Trigger &amp; Lightning Strike Radar</h2>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title">Two-Stage Valley Cold Pool Physics</div>
+          <p style="margin-bottom: 5px;">
+            <strong>Stage 1 — Active Valley Inversion</strong> (<span class="ui-pill sky">Valley Cold Pool</span>): Activates whenever Valley Cold Pool is enabled, dry (no active haptic rain), night/twilight (<code>solar &lt; 25 W/m²</code>), and sustained wind is calm (<code>≤ 5.5 mph</code>, scaling up to <code>8.5 mph</code> in deep valleys)—<em>regardless of dew point spread</em>. Replaces <em>Well-Mixed Boundary Layer</em> and applies the relief-scaled Microclimate Feels Like offset (<code>-2.0°F</code> to <code>-3.5°F</code>).
+          </p>
+          <p style="margin-bottom: 0;">
+            <strong>Stage 2 — Saturation Risk</strong> (<span class="ui-pill amber">Valley Cold Pool • Fog / Frost Risk</span>): Escalates automatically when Stage 1 is active AND dew point spread narrows to <code>≤ 4.0°F</code> (up to <code>5.0°F</code> in deep hollows), elevating frost and ground-fog advisories.
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-title">Expandable Lightning Strike Radar (+ / −)</div>
+          <p style="margin-bottom: 5px;">
+            Plots confirmed lightning strikes from both live <code>evt_strike</code> WebSocket events and <code>obs_st[14..15]</code> history inside concentric range rings, highlighting your configured alert radius and closest confirmed strike distance.
+          </p>
+          <p style="margin-bottom: 0;">
+            Tap the top-right <span class="ui-pill">+</span> pill button to expand the radar full-width with trajectory classification (<strong>Overhead</strong>, <strong>Approaching</strong>, or <strong>Departing</strong>) and a reverse-chronological timestamped strike log; tap <span class="ui-pill">−</span> to collapse back to two-column view.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== CHAPTER 5 ==================== -->
+    <section id="ch5" class="chapter page-break">
+      <div class="chapter-header">
+        <div class="chapter-kicker">Section 05 · Analytics, Exports &amp; Threshold Monitoring</div>
+        <h1>History &amp; Wind Alerts</h1>
+      </div>
+
+      <h2>5.1 History &amp; Trends: Ranges, Dual Overlay &amp; Touch Scrubbing</h2>
+      <p>
+        The <span class="ui-pill">History &amp; Trends</span> tab provides full multi-day observation backfills directly from WeatherFlow's device REST API, paired with four top-of-page KPI cards (<strong>Peak Gust</strong>, <strong>Mean Wind</strong>, <strong>Raw Haptic Rain</strong>, and <strong>Calibrated Rain</strong>) controlled by the <span class="ui-pill">Raw | 10m</span> and <span class="ui-pill">mph | kt</span> pills.
+      </p>
+      <ul>
+        <li>
+          <strong>Preset &amp; Custom Date Ranges:</strong> Switch cleanly between <span class="ui-pill">24h</span>, <span class="ui-pill">7d</span>, <span class="ui-pill">30d</span>, and <span class="ui-pill">Custom</span>. In Custom mode, select any <strong>Start Date/Time</strong> and <strong>End Date/Time</strong> up to <strong>365 days</strong> and click <span class="ui-pill sky">Apply Range</span>. Spans longer than 5 days are automatically chunked into 5-day API queries and merged chronologically.
+        </li>
+        <li>
+          <strong>Daily Wind Trends &amp; 10m Open Overlay:</strong> By default, the purple <span class="ui-pill indigo">10m Open Overlay</span> toggle pill is enabled inside the chart header, plotting estimated <strong>10m Open Gust</strong> (purple) and <strong>10m Open Avg</strong> (dashed cyan-blue) directly on top of raw backyard <strong>Gust</strong> (amber), <strong>Avg</strong> (blue), <strong>Lull</strong> (green), and your red dashed <strong>Alert</strong> threshold line.
+        </li>
+        <li>
+          <strong>Touch-Scrubbing &amp; Expandable (+ / −) Chart:</strong> Drag your finger or hover your cursor anywhere across the wind, pressure/dew-point, or rain charts to scrub exact timestamps with a side-by-side Raw vs. 10m Open readout tooltip. Click the <span class="ui-pill">+</span> pill button in the Daily Wind Trends header to expand to a taller, higher-resolution 96-bucket view (click <span class="ui-pill">−</span> to collapse).
+        </li>
+        <li>
+          <strong>One-Click CSV Data Export:</strong> Click <span class="ui-pill">Export CSV</span> to download a local file named <code>{station}-history-{range}.csv</code> containing <strong>14 columns</strong> for every raw observation: <em>Timestamp (Local), Raw Wind Avg, Raw Wind Gust, Raw Wind Lull, 10m Adjusted Wind Avg, 10m Adjusted Wind Gust, Wind Direction (deg), Cardinal Direction, Raw Rain (in), Calibrated Rain (in), Temperature (°F), Relative Humidity (%), Station Pressure (inHg), and Solar Radiation (W/m²)</em>.
+        </li>
+      </ul>
+
+      <h2>5.2 Wind Alerts: Graduated Presets &amp; Threshold Controls</h2>
+      <p>
+        The <span class="ui-pill">Wind Alerts</span> tab synchronizes alert thresholds across the Dashboard gust bar, Storm Center quick-stepper, History chart alert line, and Settings. Both <strong>In-App Weather Alerts</strong> (dismissible top banners with a 3-minute per-event cooldown) and optional <strong>Browser Push Notifications</strong> can be toggled independently, and verified anytime with <span class="ui-pill">Send Test Alert</span>.
+      </p>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Gust Alert Preset</th>
+            <th>Threshold (mph)</th>
+            <th>Threshold (kt)</th>
+            <th>Typical Application</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Breezy</strong></td>
+            <td><code>10 mph</code></td>
+            <td><code>9 kt</code></td>
+            <td>Light outdoor setups, umbrellas, drones, and backyard breeze monitoring</td>
+          </tr>
+          <tr>
+            <td><strong>Wind Advisory</strong> <span class="ui-pill sky">Default</span></td>
+            <td><code>15 mph</code></td>
+            <td><code>13 kt</code></td>
+            <td>Practical everyday gust alert for sheltered residential yards and patios</td>
+          </tr>
+          <tr>
+            <td><strong>High Wind Warning</strong></td>
+            <td><code>30 mph</code></td>
+            <td><code>26 kt</code></td>
+            <td>Strong frontal passages, loose yard furniture, and branch-fall awareness</td>
+          </tr>
+          <tr>
+            <td><strong>Severe Gust</strong></td>
+            <td><code>45 mph</code></td>
+            <td><code>39 kt</code></td>
+            <td>Severe thunderstorms, squall lines, and potential power-outage gusts</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title">Graduated Slider &amp; 1-mph Steppers</div>
+          <p style="margin-bottom: 0;">
+            Fine-tune the High Wind Gust Threshold anywhere from <strong>5 mph to 60 mph</strong> (step <code>1</code>) using the graduated slider track (with aligned tick labels at <code>5, 10, 15, 20, 30, 45, 60</code> and a floating live badge above the thumb) or the inline <code>−</code> / <code>+</code> steppers inside the Threshold stat card. Switching units (<span class="ui-pill">mph | kt</span>) automatically converts all four presets, ticks, readouts, and Settings sliders.
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-title">Storm, Lightning &amp; Session Alert Log</div>
+          <p style="margin-bottom: 0;">
+            Configure the <strong>Lightning Alert Radius</strong> from <strong>1 mi to 40 mi</strong> (default <code>15 mi</code>), monitor live status cards for <strong>Barometric Fall Watch</strong> (<code>≤ -0.06 inHg/3h</code>), <strong>Rain Onset</strong> (<code>evt_precip</code>), and <strong>Surface Frost / Black Ice</strong>, and review or clear triggered alerts in the <strong>Session Alert History</strong> log (stores the latest 40 alerts in memory).
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== CHAPTER 6 ==================== -->
+    <section id="ch6" class="chapter page-break">
+      <div class="chapter-header">
+        <div class="chapter-kicker">Section 06 · Architecture &amp; Data Sovereignty</div>
+        <h1>Privacy &amp; Local Storage</h1>
+      </div>
+
+      <p>
+        Tempest Wind is architected as a strictly client-side, local-first web application. There is no developer-controlled database, no user account system, no server-side credential relay, and zero advertising or analytics trackers.
+      </p>
+
+      <h2>6.1 What Is Stored Locally in Your Browser</h2>
+      <p>
+        All configuration and calibration state is stored exclusively inside your browser's own <code>window.localStorage</code> under a single key: <code>tempest_wind_web_prefs_v1</code>.
+      </p>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title">Saved Locally on Your Device</div>
+          <ul style="margin-bottom: 0;">
+            <li>WeatherFlow Personal Access Token</li>
+            <li>Selected Station &amp; Tempest Device metadata (IDs, serial, coordinates, elevation, AGL)</li>
+            <li>8-direction site compass sectors, OSM summaries, DEM ref, True North offset, and Valley Cold Pool settings</li>
+            <li>Open-Terrain Trim, Rain Gauge Calibration Trim, wind unit (<code>mph</code>/<code>kt</code>), Feels Like mode (<code>Microclimate</code>/<code>Pure NWS</code>), theme, and alert thresholds</li>
+          </ul>
+        </div>
+        <div class="card">
+          <div class="card-title">Never Collected or Transmitted Elsewhere</div>
+          <ul style="margin-bottom: 0;">
+            <li>Zero application backend databases or cloud sync servers</li>
+            <li>Zero third-party analytics, telemetry beacons, or cookies</li>
+            <li>Zero hardcoded personal tokens, station IDs, or home coordinates in source code</li>
+            <li>Historical observations &amp; session alerts remain strictly in browser RAM and clear on tab close or station switch</li>
+          </ul>
+        </div>
+      </div>
+
+      <h2>6.2 Direct Browser-to-API Network Inventory</h2>
+      <p>
+        Every network request originates directly from your browser and talks solely to the following public meteorological and mapping endpoints:
+      </p>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Endpoint</th>
+            <th>When Called</th>
+            <th>Data Sent</th>
+            <th>Purpose</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>swd.weatherflow.com</code></td>
+            <td>Discover &amp; Connect, load/refresh, History range switches</td>
+            <td>Your PAT + Device ID + time window</td>
+            <td>Station/device discovery and raw <code>obs_st</code> REST history backfill</td>
+          </tr>
+          <tr>
+            <td><code>ws.weatherflow.com</code></td>
+            <td>While app tab is open with a connected station</td>
+            <td>Your PAT + Device ID</td>
+            <td>Real-time <code>rapid_wind</code> (3s), <code>obs_st</code> (1m), <code>evt_precip</code>, and <code>evt_strike</code></td>
+          </tr>
+          <tr>
+            <td><code>api.open-meteo.com</code></td>
+            <td>Only when GPS Auto-Calibration runs</td>
+            <td>17 sampled lat/lon coordinates (no PAT)</td>
+            <td>Multi-radius (1 km &amp; 3 km) terrain elevation deltas for macro terrain &amp; Cold Pool</td>
+          </tr>
+          <tr>
+            <td><code>overpass-api.de</code></td>
+            <td>Only when GPS Auto-Calibration runs (unless Preserve Manual is checked)</td>
+            <td>Station lat/lon 200 m radius query (no PAT)</td>
+            <td>Local building and woodland/tree detection for sector wake-shelter modeling</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2>6.3 Clearing Credentials &amp; Security Best Practices</h2>
+      <div class="callout amber">
+        <div class="callout-title">Instant Credential Removal &amp; Token Hygiene</div>
+        <ul style="margin-bottom: 0; margin-top: 4px;">
+          <li><strong>One-Click Wipe:</strong> Open <span class="ui-pill">Settings</span> and click <span class="ui-pill rose">Clear Credentials</span> in the top-right corner of the <strong>WeatherFlow Tempest Connection</strong> card. This immediately deletes your stored token and station identifiers from <code>localStorage</code>, disconnects the live WebSocket, resets all screens to <code>--</code>, and clears cached observations from memory.</li>
+          <li><strong>Dedicated Revocable Token:</strong> Create a dedicated Personal Access Token exclusively for Tempest Wind at <code>tempestwx.com</code>. If you ever use a shared device or wish to revoke access, delete that single token inside WeatherFlow Data Authorizations without affecting your Tempest mobile app or other integrations.</li>
+        </ul>
+      </div>
+
+      <p class="small-muted" style="margin-top: 18px; text-align: center; border-top: 1px solid var(--border); padding-top: 10px;">
+        Tempest Wind User Manual · Audited against live application source code · Print via Browser <strong>Print → Save as PDF</strong>
+      </p>
+    </section>
+
+  </main>
+</body>
+</html>
