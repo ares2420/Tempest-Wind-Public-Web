@@ -57,16 +57,19 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
   isConfigured,
   onOpenStormCenter,
 }) => {
+  const hasLiveData = isConfigured && (telemetry.isVerifiedLive || summary.observations.length > 0);
   const frontal = summary.frontalBoundary;
-  const level = resolveStormConditionLevel({
-    gustTriggered,
-    lightningTriggered,
-    pressureFallWatchActive,
-    phaseAnalysis,
-    liveRainRateInHr: summary.liveRainRateInHr,
-    isHapticPrecipOnsetActive: summary.isHapticPrecipOnsetActive,
-    frontalRegime: frontal.regime,
-  });
+  const level = hasLiveData
+    ? resolveStormConditionLevel({
+        gustTriggered,
+        lightningTriggered,
+        pressureFallWatchActive,
+        phaseAnalysis,
+        liveRainRateInHr: summary.liveRainRateInHr,
+        isHapticPrecipOnsetActive: summary.isHapticPrecipOnsetActive,
+        frontalRegime: frontal.regime,
+      })
+    : StormConditionLevel.QUIET;
 
   const estPeak = estimateOpenTerrainWind(
     summary.avgWindMph,
@@ -79,17 +82,22 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
 
   const calibratedEventRain = rainEventTotalIn * rainCalibrationTrim;
 
-  let headline =
-    frontal.regime === FrontalRegime.QUIET_FRONTAL_SHIFT
-      ? 'Quiet Frontal Shift Detected'
-      : 'All Clear · Quiet Weather';
-  let detail = isConfigured
-    ? frontal.regime === FrontalRegime.QUIET_FRONTAL_SHIFT
-      ? frontal.summary
-      : `${skyCover.label} · ${telemetry.pressureInHg.toFixed(2)} inHg (${telemetry.pressureTrend}) · ${phaseAnalysis.rationale}`
-    : 'Connect your WeatherFlow Tempest station in Settings to begin live storm & gust monitoring.';
+  let headline = !isConfigured
+    ? 'Awaiting Station Connection'
+    : !hasLiveData
+    ? 'Connecting to Station…'
+    : frontal.regime === FrontalRegime.QUIET_FRONTAL_SHIFT
+    ? 'Quiet Frontal Shift Detected'
+    : 'All Clear · Quiet Weather';
+  let detail = !isConfigured
+    ? 'Connect your WeatherFlow Tempest station in Settings to begin live storm & gust monitoring.'
+    : !hasLiveData
+    ? 'Fetching live WeatherFlow observations and 24h barometric history…'
+    : frontal.regime === FrontalRegime.QUIET_FRONTAL_SHIFT
+    ? frontal.summary
+    : `${skyCover.label} · ${telemetry.pressureInHg.toFixed(2)} inHg (${telemetry.pressureTrend}) · ${phaseAnalysis.rationale}`;
 
-  if (level === StormConditionLevel.WARNING) {
+  if (hasLiveData && level === StormConditionLevel.WARNING) {
     const reasons: string[] = [];
     if (lightningTriggered && summary.closestStrikeMi != null) {
       reasons.push(`Lightning ${summary.closestStrikeMi.toFixed(1)} mi (≤ ${lightningThresholdMi} mi)`);
@@ -104,7 +112,7 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
     }
     headline = 'Active Weather Warning';
     detail = reasons.join(' · ') || phaseAnalysis.rationale;
-  } else if (level === StormConditionLevel.WATCH) {
+  } else if (hasLiveData && level === StormConditionLevel.WATCH) {
     const reasons: string[] = [];
     if (frontal.regime === FrontalRegime.ACTIVE_STORM_FRONT) {
       reasons.push(
@@ -209,7 +217,7 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
           </div>
         </div>
 
-        {isConfigured && (
+        {hasLiveData && (
           <div className="flex items-center gap-4 text-xs font-mono-tabular shrink-0 pl-8 sm:pl-0">
             <div className="flex items-center gap-1.5">
               <Wind className="w-3.5 h-3.5 opacity-70" />

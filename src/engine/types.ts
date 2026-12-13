@@ -186,6 +186,7 @@ export interface SiteCalibrationConfig {
   trueNorthOffsetDeg: number;
   sensorAglMeters: number | null;
   stationElevationMeters: number | null;
+  demElevationMeters?: number | null;
   detectedMaxRidgeReliefMeters: number | null;
   detectedAvgRidgeReliefMeters?: number | null;
   gpsAutoCalibrated: boolean;
@@ -201,6 +202,7 @@ export interface SiteCalibrationConfig {
 
 export interface StationConnectionConfig {
   stationName: string;
+  deviceName?: string;
   stationId: number | null;
   deviceId: number | null;
   sensorSerial: string;
@@ -409,7 +411,7 @@ export interface InAppAlert {
   timestampMs: number;
 }
 
-export const STATION_UNCONFIGURED_PLACEHOLDER = '—';
+export const STATION_UNCONFIGURED_PLACEHOLDER = '--';
 
 export const DEFAULT_VALLEY_COLD_POOL_CONFIG: ValleyColdPoolConfig = {
   enabled: false,
@@ -423,6 +425,7 @@ export const DEFAULT_SITE_CALIBRATION: SiteCalibrationConfig = {
   trueNorthOffsetDeg: 0,
   sensorAglMeters: null,
   stationElevationMeters: null,
+  demElevationMeters: null,
   detectedMaxRidgeReliefMeters: null,
   detectedAvgRidgeReliefMeters: null,
   gpsAutoCalibrated: false,
@@ -439,6 +442,7 @@ export const DEFAULT_SITE_CALIBRATION: SiteCalibrationConfig = {
 // Strictly blank station fields by default
 export const BLANK_STATION_CONNECTION: StationConnectionConfig = {
   stationName: '',
+  deviceName: '',
   stationId: null,
   deviceId: null,
   sensorSerial: '',

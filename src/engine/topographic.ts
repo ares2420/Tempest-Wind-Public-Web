@@ -25,7 +25,7 @@ const EARTH_RADIUS_M = 6371008.8;
 export const INNER_RADIUS_KM = 1.0;
 export const OUTER_RADIUS_KM = 3.0;
 export const OVERPASS_SCAN_RADIUS_M = 200;
-export const COLD_POOL_RELIEF_THRESHOLD_METERS = 20.0;
+export const COLD_POOL_RELIEF_THRESHOLD_METERS = 30.0;
 const METERS_TO_FEET = 3.28084;
 const OVERPASS_TIMEOUT_MS = 7500;
 const OPEN_METEO_TIMEOUT_MS = 10000;
@@ -56,6 +56,7 @@ export interface OverpassScanResult {
 export interface TopographicCalibrationOutcome {
   updatedConfig: SiteCalibrationConfig;
   stationElevationMeters: number;
+  demElevationMeters: number | null;
   maxRidgeReliefMeters: number;
   avgRidgeReliefMeters: number;
   detectedRidgeSectors: CompassSector8[];
@@ -363,11 +364,14 @@ export function computeGpsTopographicCalibration(params: {
     stationElevationFallbackMeters != null && Number.isFinite(stationElevationFallbackMeters)
       ? stationElevationFallbackMeters
       : null;
-  const baseStationElevM = demStationElev ?? fallbackElev ?? 0.0;
+  // Primary reference baseline: official WeatherFlow station elevation; DEM is secondary fallback
+  const baseStationElevM = fallbackElev ?? demStationElev ?? 0.0;
 
   const sectorMap: Partial<Record<CompassSector8, SectorSiteCalibration>> = {};
   let maxRidgeReliefM = 0.0;
   let sumSectorPeakReliefM = 0.0;
+  let risingSectorsOverThreshold = 0;
+  let hilltopDropSectors = 0;
 
   COMPASS_SECTORS_8.forEach((sector, idx) => {
     const elev1Km = Number.isFinite(elevations17Meters[1 + idx])
@@ -386,6 +390,10 @@ export function computeGpsTopographicCalibration(params: {
     }
     sumSectorPeakReliefM += Math.max(0, maxDelta);
 
+    if (maxDelta > COLD_POOL_RELIEF_THRESHOLD_METERS) {
+      risingSectorsOverThreshold += 1;
+    }
+
     // Exact multi-radius macro terrain classification thresholds:
     // > +45 m          -> Mountain / Ridge
     // +15 m to +45 m   -> Rolling Hills
@@ -398,6 +406,7 @@ export function computeGpsTopographicCalibration(params: {
       macroTerrain = MacroTerrainType.ROLLING_HILLS;
     } else if (minDelta < -20.0) {
       macroTerrain = MacroTerrainType.VALLEY_HOLLOW;
+      hilltopDropSectors += 1;
     } else {
       macroTerrain = MacroTerrainType.OPEN_PLAIN;
     }
@@ -436,9 +445,9 @@ export function computeGpsTopographicCalibration(params: {
   });
 
   const avgRidgeReliefM = sumSectorPeakReliefM / COMPASS_SECTORS_8.length;
-  const coldPoolAutoEnabled =
-    maxRidgeReliefM > COLD_POOL_RELIEF_THRESHOLD_METERS ||
-    avgRidgeReliefM > COLD_POOL_RELIEF_THRESHOLD_METERS;
+  // Require a true enclosed valley/basin: surrounding terrain rises > +30 m (~100 ft)
+  // across at least 3 compass directions AND fewer than 4 directions drop off as Exposed Ridge/Hilltop.
+  const coldPoolAutoEnabled = risingSectorsOverThreshold >= 3 && hilltopDropSectors < 4;
 
   const measuredReliefFt = clamp(
     Math.round((maxRidgeReliefM * METERS_TO_FEET) / 25.0) * 25,
@@ -497,6 +506,7 @@ export function computeGpsTopographicCalibration(params: {
     sectorCalibrations: sectorMap,
     sensorAglMeters: resolvedAgl,
     stationElevationMeters: Math.round(baseStationElevM * 10) / 10,
+    demElevationMeters: demStationElev != null ? Math.round(demStationElev * 10) / 10 : null,
     detectedMaxRidgeReliefMeters: Math.round(maxRidgeReliefM * 10) / 10,
     detectedAvgRidgeReliefMeters: Math.round(avgRidgeReliefM * 10) / 10,
     gpsAutoCalibrated: true,
@@ -512,6 +522,7 @@ export function computeGpsTopographicCalibration(params: {
   return {
     updatedConfig,
     stationElevationMeters: baseStationElevM,
+    demElevationMeters: demStationElev,
     maxRidgeReliefMeters: maxRidgeReliefM,
     avgRidgeReliefMeters: avgRidgeReliefM,
     detectedRidgeSectors: getMountainRidgeSectors(updatedConfig),

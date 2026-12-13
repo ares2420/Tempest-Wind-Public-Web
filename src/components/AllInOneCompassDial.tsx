@@ -250,7 +250,7 @@ export const AllInOneCompassDial: React.FC<AllInOneCompassDialProps> = ({
           className="fill-slate-900 dark:fill-slate-50 font-mono font-bold text-[44px]"
           style={{ fontVariantNumeric: 'tabular-nums' }}
         >
-          {isLiveData ? displaySpeed.toFixed(1) : '—'}
+          {isLiveData ? displaySpeed.toFixed(1) : '--'}
         </text>
 
         <text

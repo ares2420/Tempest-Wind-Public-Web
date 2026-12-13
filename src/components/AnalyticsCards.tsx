@@ -133,7 +133,7 @@ export const OpenTerrainWindCard: React.FC<{
           <div className="text-[11px] text-slate-500 dark:text-slate-400">Est. 10m Sustained</div>
           <div className="flex items-baseline gap-1.5 mt-1">
             <span className="text-2xl font-mono-tabular font-bold text-slate-900 dark:text-slate-100">
-              {isLiveData ? formatWindValue(est.estSustainedMph, unit) : '—'}
+              {isLiveData ? formatWindValue(est.estSustainedMph, unit) : '--'}
             </span>
             <span className="text-xs font-mono text-slate-500">{uLabel}</span>
           </div>
@@ -154,7 +154,7 @@ export const OpenTerrainWindCard: React.FC<{
                   : 'text-amber-600 dark:text-amber-400'
               }`}
             >
-              {isLiveData ? formatWindValue(est.estPeakGustMph, unit) : '—'}
+              {isLiveData ? formatWindValue(est.estPeakGustMph, unit) : '--'}
             </span>
             <span className="text-xs font-mono text-slate-500">{uLabel}</span>
           </div>
@@ -325,7 +325,7 @@ export const GustAnalyticsCard: React.FC<{
             24h Peak Gust {show10m ? '(10m Est)' : '(Raw)'}
           </div>
           <div className="text-lg font-mono-tabular font-bold text-amber-600 dark:text-amber-400 mt-0.5">
-            {sampleCount24h > 0 ? `${formatWindValue(peakGust, unit)} ${uLabel}` : '—'}
+            {sampleCount24h > 0 ? `${formatWindValue(peakGust, unit)} ${uLabel}` : '--'}
           </div>
         </div>
         <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] px-3 py-2.5">
@@ -333,7 +333,7 @@ export const GustAnalyticsCard: React.FC<{
             24h Peak Sustained {show10m ? '(10m Est)' : '(Raw)'}
           </div>
           <div className="text-lg font-mono-tabular font-bold text-sky-600 dark:text-sky-400 mt-0.5">
-            {sampleCount24h > 0 ? `${formatWindValue(peakWind, unit)} ${uLabel}` : '—'}
+            {sampleCount24h > 0 ? `${formatWindValue(peakWind, unit)} ${uLabel}` : '--'}
           </div>
         </div>
       </div>
@@ -368,7 +368,7 @@ export const GustAnalyticsCard: React.FC<{
                 />
               </div>
               <span className="w-12 text-right font-mono-tabular text-[11px] text-slate-600 dark:text-slate-300 shrink-0">
-                {sampleCount24h > 0 ? `${bin.pct.toFixed(0)}%` : '0%'}
+                {sampleCount24h > 0 ? `${bin.pct.toFixed(0)}%` : '--'}
               </span>
             </div>
           );
@@ -383,12 +383,14 @@ export const DashboardCalibratedRainCard: React.FC<{
   rawLiveRainRateInHr: number;
   todayCalibratedBaseIn: number;
   rainCalibrationTrim: number;
+  isLiveData: boolean;
   onRainTrimChanged: (trim: number) => void;
 }> = ({
   rawRainTodayIn,
   rawLiveRainRateInHr,
   todayCalibratedBaseIn,
   rainCalibrationTrim,
+  isLiveData,
   onRainTrimChanged,
 }) => {
   const effectiveBase = todayCalibratedBaseIn > 0 ? todayCalibratedBaseIn : rawRainTodayIn;
@@ -413,19 +415,19 @@ export const DashboardCalibratedRainCard: React.FC<{
         <div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400">Calibrated Today</div>
           <div className="text-lg font-mono-tabular font-bold text-sky-600 dark:text-sky-400 mt-0.5">
-            {calibratedTotalIn.toFixed(2)} in
+            {isLiveData ? `${calibratedTotalIn.toFixed(2)} in` : '--'}
           </div>
           <div className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
-            Raw {rawRainTodayIn.toFixed(2)} in
+            {isLiveData ? `Raw ${rawRainTodayIn.toFixed(2)} in` : 'Raw --'}
           </div>
         </div>
         <div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400">Calibrated Rate</div>
           <div className="text-lg font-mono-tabular font-bold text-slate-900 dark:text-slate-100 mt-0.5">
-            {calibratedRateInHr.toFixed(2)} in/hr
+            {isLiveData ? `${calibratedRateInHr.toFixed(2)} in/hr` : '--'}
           </div>
           <div className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
-            Raw {rawLiveRainRateInHr.toFixed(2)} in/hr
+            {isLiveData ? `Raw ${rawLiveRainRateInHr.toFixed(2)} in/hr` : 'Raw --'}
           </div>
         </div>
       </div>

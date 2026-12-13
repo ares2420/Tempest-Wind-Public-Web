@@ -523,7 +523,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                         : 'text-amber-600 dark:text-amber-400'
                     }`}
                   >
-                    {isLiveData ? formatWindValue(displayGustMph, windUnit) : '—'}
+                    {isLiveData ? formatWindValue(displayGustMph, windUnit) : '--'}
                   </span>
                   <span className="text-[10px] font-mono text-slate-500">{uLabel}</span>
                 </div>
@@ -535,7 +535,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 </div>
                 <div className="mt-1 flex items-baseline justify-center gap-1">
                   <span className="text-xl font-mono-tabular font-bold text-sky-600 dark:text-sky-400">
-                    {isLiveData ? formatWindValue(displayLullMph, windUnit) : '—'}
+                    {isLiveData ? formatWindValue(displayLullMph, windUnit) : '--'}
                   </span>
                   <span className="text-[10px] font-mono text-slate-500">{uLabel}</span>
                 </div>
@@ -547,7 +547,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 </div>
                 <div className="mt-1 flex items-baseline justify-center gap-1">
                   <span className="text-xl font-mono-tabular font-bold text-slate-900 dark:text-slate-100">
-                    {isLiveData ? formatWindValue(displayAvgMph, windUnit) : '—'}
+                    {isLiveData ? formatWindValue(displayAvgMph, windUnit) : '--'}
                   </span>
                   <span className="text-[10px] font-mono text-slate-500">{uLabel}</span>
                 </div>
@@ -655,7 +655,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                     {phaseAnalysis.valleyColdPoolBadgeLabel}
                   </span>
                 )}
-                {phaseAnalysis.surfaceHazard !== SurfaceHazardRisk.NONE && (
+                {isLiveData && phaseAnalysis.surfaceHazard !== SurfaceHazardRisk.NONE && (
                   <span
                     className={
                       phaseAnalysis.surfaceHazard === SurfaceHazardRisk.BLACK_ICE
@@ -666,7 +666,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                     {surfaceHazardCompactLabel(phaseAnalysis.surfaceHazard)} ·
                   </span>
                 )}
-                {coldRegimeLabel && (
+                {isLiveData && coldRegimeLabel && (
                   <span className="text-sky-600 dark:text-sky-400 font-semibold">
                     {coldRegimeLabel} ·
                   </span>
@@ -679,7 +679,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
 
             <div className="flex items-baseline gap-2.5 mt-2.5">
               <span className="text-3xl font-mono-tabular font-bold text-slate-900 dark:text-slate-50">
-                {isLiveData ? `${thermalIndex.indexTempF.toFixed(1)}°F` : '—'}
+                {isLiveData ? `${thermalIndex.indexTempF.toFixed(1)}°F` : '--'}
               </span>
               <span className={`text-xs font-medium ${thermalAccent}`}>
                 {isLiveData ? thermalIndex.effectLabel : 'Awaiting station'}
@@ -704,16 +704,16 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
 
             {/* 4-Column Live Input Telemetry Breakdown */}
             <div className="grid grid-cols-4 gap-1 mt-3 text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
-              <span>Air {isLiveData ? `${telemetry.airTempF.toFixed(1)}°F` : '—'}</span>
+              <span>Air {isLiveData ? `${telemetry.airTempF.toFixed(1)}°F` : '--'}</span>
               <span>
                 Wind{' '}
                 {isLiveData
                   ? `${convertWindFromMph(thermalIndex.windSpeedMph, windUnit).toFixed(1)} ${uLabel}`
-                  : '—'}
+                  : '--'}
               </span>
-              <span>RH {isLiveData ? `${telemetry.relativeHumidityPct}%` : '—'}</span>
+              <span>RH {isLiveData ? `${telemetry.relativeHumidityPct}%` : '--'}</span>
               <span className="text-right">
-                {isLiveData ? `${telemetry.solarRadiationWm2} W/m²` : '—'}
+                {isLiveData ? `${telemetry.solarRadiationWm2} W/m²` : '--'}
               </span>
             </div>
           </div>
@@ -723,13 +723,13 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             <SensorTile
               icon={<Thermometer className="w-3.5 h-3.5 text-sky-500" />}
               title="Temperature"
-              value={isLiveData ? `${telemetry.airTempF.toFixed(1)}°F` : '—'}
+              value={isLiveData ? `${telemetry.airTempF.toFixed(1)}°F` : '--'}
               subtitle={isLiveData ? `Feels like ${Math.round(thermalIndex.indexTempF)}°F` : 'Air sensor'}
             />
             <SensorTile
               icon={<Gauge className="w-3.5 h-3.5 text-sky-500" />}
               title="Pressure"
-              value={isLiveData ? `${telemetry.pressureInHg.toFixed(2)} inHg` : '—'}
+              value={isLiveData ? `${telemetry.pressureInHg.toFixed(2)} inHg` : '--'}
               subtitle={
                 isLiveData
                   ? `${telemetry.pressureTrend.charAt(0).toUpperCase() + telemetry.pressureTrend.slice(1)} · ${airDensityKgM3.toFixed(2)} kg/m³`
@@ -739,32 +739,36 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             <SensorTile
               icon={<Droplets className="w-3.5 h-3.5 text-sky-500" />}
               title="Humidity"
-              value={isLiveData ? `${telemetry.relativeHumidityPct}%` : '—'}
+              value={isLiveData ? `${telemetry.relativeHumidityPct}%` : '--'}
               subtitle={isLiveData ? `Dew pt ${Math.round(telemetry.dewPointF)}°F` : 'Relative humidity'}
             />
             <SensorTile
               icon={<Sun className="w-3.5 h-3.5 text-amber-500" />}
               title="UV & Solar"
-              value={isLiveData ? `UV ${telemetry.uvIndex.toFixed(1)} · ${skyCover.label}` : '—'}
+              value={isLiveData ? `UV ${telemetry.uvIndex.toFixed(1)} · ${skyCover.label}` : '--'}
               subtitle={isLiveData ? `${telemetry.solarRadiationWm2} W/m²` : 'Solar pyranometer'}
             />
             <SensorTile
               icon={<Droplets className="w-3.5 h-3.5 text-sky-500" />}
               title="Rain Today"
-              value={isLiveData ? `${telemetry.rainTodayIn.toFixed(2)} in` : '—'}
+              value={isLiveData ? `${telemetry.rainTodayIn.toFixed(2)} in` : '--'}
               subtitle={
-                stormSummary.liveRainRateInHr >= 0.01
+                !isLiveData
+                  ? 'Tempest Haptic'
+                  : stormSummary.liveRainRateInHr >= 0.01
                   ? `${stormSummary.liveRainRateInHr.toFixed(2)} in/hr · Haptic`
                   : stormSummary.isHapticPrecipOnsetActive
                   ? 'Rain Onset · Haptic'
                   : 'Tempest Haptic'
               }
-              trailingBadge={<PrecipitationTypePill phase={phaseAnalysis.activePhase} />}
+              trailingBadge={
+                isLiveData ? <PrecipitationTypePill phase={phaseAnalysis.activePhase} /> : undefined
+              }
             />
             <SensorTile
               icon={<BatteryCharging className="w-3.5 h-3.5 text-emerald-500" />}
               title="Sensor Power"
-              value={isLiveData && telemetry.batteryVolts > 0 ? `${telemetry.batteryVolts.toFixed(2)} V` : '—'}
+              value={isLiveData && telemetry.batteryVolts > 0 ? `${telemetry.batteryVolts.toFixed(2)} V` : '--'}
               subtitle={isLiveData ? batteryHealthLabel(batteryHealth) : 'Solar capacitor'}
               subtitleClass={
                 !isLiveData
@@ -784,6 +788,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             rawLiveRainRateInHr={stormSummary.liveRainRateInHr}
             todayCalibratedBaseIn={todayCalibratedRainBaseIn}
             rainCalibrationTrim={rainCalibrationTrim}
+            isLiveData={isLiveData}
             onRainTrimChanged={onUpdateRainCalibrationTrim}
           />
 
@@ -828,7 +833,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           Station Information
         </div>
         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-          Real-time 1-second updates from 3-second Tempest rapid wind
+          Real-time LIVE • 3s updates from Tempest rapid_wind &amp; 1-min obs_st
         </p>
         <hr className="my-3 border-[#E6ECF5] dark:border-[#1E293B]" />
         <div className="grid grid-cols-3 gap-4">

@@ -342,13 +342,13 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
             <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-3">
               <div className="text-[10px] uppercase tracking-wider text-slate-500">Live Gust</div>
               <div className="text-lg font-mono-tabular font-bold text-slate-900 dark:text-slate-100 mt-0.5">
-                {isLiveData ? `${formatWindValue(liveTick.gustMph, windUnit)} ${uLabel}` : '—'}
+                {isLiveData ? `${formatWindValue(liveTick.gustMph, windUnit)} ${uLabel}` : '--'}
               </div>
             </div>
             <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-3">
               <div className="text-[10px] uppercase tracking-wider text-slate-500">10m Est Gust</div>
               <div className="text-lg font-mono-tabular font-bold text-sky-600 dark:text-sky-400 mt-0.5">
-                {isLiveData ? `${formatWindValue(liveEst.estPeakGustMph, windUnit)} ${uLabel}` : '—'}
+                {isLiveData ? `${formatWindValue(liveEst.estPeakGustMph, windUnit)} ${uLabel}` : '--'}
               </div>
             </div>
           </div>
@@ -360,9 +360,9 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
                 Window Peak:{' '}
                 {isLiveData
                   ? `${formatWindValue(activePeakGustMph, windUnit)} ${uLabel} (${degreesToCardinal(stormSummary.peakGustDirectionDeg || liveTick.directionDeg)})`
-                  : 'Awaiting stream'}
+                  : '--'}
               </span>
-              <span>{Math.round(gustProgressPct)}% of trigger</span>
+              <span>{isLiveData ? `${Math.round(gustProgressPct)}% of trigger` : '--'}</span>
             </div>
             <div className="w-full h-2 rounded-full bg-[#EEF2F7] dark:bg-[#0B0F17] overflow-hidden">
               <div

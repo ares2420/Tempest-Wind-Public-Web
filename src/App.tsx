@@ -477,6 +477,21 @@ export default function App() {
     }
 
     let cancelled = false;
+    setTelemetry(EMPTY_TELEMETRY);
+    setObservations24h([]);
+    setRecentSamples([]);
+    setRecentStrikes([]);
+    setHistoryChartPoints([]);
+    setHistoryRawPoints([]);
+    setLiveTick({
+      speedMph: 0,
+      gustMph: 0,
+      lullMph: 0,
+      avg1mMph: 0,
+      directionDeg: 0,
+      beaufortDescription: 'Calm',
+      lastUpdatedMs: 0,
+    });
     setStreamStatus({ kind: 'connecting' });
 
     hydrateDevice24h();
@@ -1045,7 +1060,11 @@ export default function App() {
               updatePreferences((prev) => ({ ...prev, openTerrainTrim: trim }))
             }
             onUpdateRainCalibrationTrim={(trim) =>
-              updatePreferences((prev) => ({ ...prev, rainCalibrationTrim: trim }))
+              updatePreferences((prev) => ({
+                ...prev,
+                rainCalibrationTrim: trim,
+                siteCalibration: { ...prev.siteCalibration, rainGaugeMultiplier: trim },
+              }))
             }
             onOpenHistory={() => setActiveTab('history')}
             onOpenStormCenter={() => setActiveTab('storm')}

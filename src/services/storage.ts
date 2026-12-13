@@ -13,9 +13,17 @@ export function loadPreferences(): TempestPreferences {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return structuredClone(DEFAULT_PREFERENCES);
     const parsed = JSON.parse(raw);
+    const parsedTrim =
+      typeof parsed?.rainCalibrationTrim === 'number' &&
+      Number.isFinite(parsed.rainCalibrationTrim) &&
+      parsed.rainCalibrationTrim >= 0.8 &&
+      parsed.rainCalibrationTrim <= 1.3
+        ? parsed.rainCalibrationTrim
+        : DEFAULT_PREFERENCES.rainCalibrationTrim;
     return {
       ...DEFAULT_PREFERENCES,
       ...parsed,
+      rainCalibrationTrim: parsedTrim,
       stationConnection: {
         ...BLANK_STATION_CONNECTION,
         ...(parsed?.stationConnection ?? {}),
@@ -23,6 +31,7 @@ export function loadPreferences(): TempestPreferences {
       siteCalibration: {
         ...DEFAULT_SITE_CALIBRATION,
         ...(parsed?.siteCalibration ?? {}),
+        rainGaugeMultiplier: parsedTrim,
         sectorCalibrations: {
           ...(parsed?.siteCalibration?.sectorCalibrations ?? {}),
         },

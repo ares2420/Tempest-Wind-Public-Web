@@ -361,7 +361,7 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
             </div>
             <div className="mt-1 flex items-baseline gap-1.5">
               <span className="text-2xl sm:text-3xl font-mono-tabular font-bold text-sky-600 dark:text-sky-400">
-                {estRateInHr.toFixed(2)}
+                {isLive || stormSummary.observations.length > 0 ? estRateInHr.toFixed(2) : '--'}
               </span>
               <span className="text-xs font-mono text-slate-500 dark:text-slate-400">in/hr</span>
             </div>
@@ -373,7 +373,7 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
             </div>
             <div className="mt-1 flex items-baseline gap-1.5">
               <span className="text-2xl sm:text-3xl font-mono-tabular font-bold text-emerald-600 dark:text-emerald-400">
-                {calibratedRainIn.toFixed(2)}
+                {isLive || stormSummary.observations.length > 0 ? calibratedRainIn.toFixed(2) : '--'}
               </span>
               <span className="text-xs font-mono text-slate-500 dark:text-slate-400">in</span>
             </div>
@@ -382,12 +382,12 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
 
         <div className="mt-3 pt-2.5 border-t border-[#E6ECF5] dark:border-[#1E293B] flex flex-wrap items-center justify-between gap-2 text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
           <span>
-            Raw: {rawRateInHr.toFixed(2)} in/hr • {rawAccumIn.toFixed(2)} in (
-            {accumDeltaIn >= 0 ? '+' : ''}
-            {accumDeltaIn.toFixed(2)} in)
+            {isLive || stormSummary.observations.length > 0
+              ? `Raw: ${rawRateInHr.toFixed(2)} in/hr • ${rawAccumIn.toFixed(2)} in (${accumDeltaIn >= 0 ? '+' : ''}${accumDeltaIn.toFixed(2)} in)`
+              : 'Raw: -- in/hr • -- in'}
           </span>
           <span className="text-[11px]">
-            12h Raw: {stormSummary.rainAccum12HrIn.toFixed(2)} in
+            12h Raw: {isLive || stormSummary.observations.length > 0 ? `${stormSummary.rainAccum12HrIn.toFixed(2)} in` : '--'}
           </span>
         </div>
       </div>
@@ -415,7 +415,9 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                {phaseAnalysis.rationale}
+                {isLive
+                  ? phaseAnalysis.rationale
+                  : 'Connect your Tempest station in Settings to view live precipitation phase analysis.'}
               </p>
             </div>
           </div>
@@ -429,11 +431,11 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
           <MiniMetric
             label="AIR TEMP"
-            value={isLive ? `${telemetry.airTempF.toFixed(1)}°F` : '—'}
+            value={isLive ? `${telemetry.airTempF.toFixed(1)}°F` : '--'}
           />
           <MiniMetric
             label="WET BULB"
-            value={isLive ? `${telemetry.wetBulbTempF.toFixed(1)}°F` : '—'}
+            value={isLive ? `${telemetry.wetBulbTempF.toFixed(1)}°F` : '--'}
             accent={
               isLive && telemetry.wetBulbTempF <= 33.5
                 ? 'text-sky-600 dark:text-sky-400'
@@ -442,11 +444,11 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
           />
           <MiniMetric
             label="DEW POINT"
-            value={isLive ? `${telemetry.dewPointF.toFixed(1)}°F` : '—'}
+            value={isLive ? `${telemetry.dewPointF.toFixed(1)}°F` : '--'}
           />
           <MiniMetric
             label="COOLING ΔT"
-            value={isLive ? `${telemetry.deltaTF.toFixed(1)}°F` : '—'}
+            value={isLive ? `${telemetry.deltaTF.toFixed(1)}°F` : '--'}
             accent="text-indigo-600 dark:text-indigo-400"
           />
         </div>
@@ -457,14 +459,14 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
             <span className="text-slate-500 dark:text-slate-400 font-medium">Cloud Base:</span>
             <span className="font-mono-tabular font-bold text-slate-900 dark:text-slate-100">
               {isLive && phaseAnalysis.cloudBaseFt != null
-                ? `~${phaseAnalysis.cloudBaseFt.toLocaleString()} ft`
-                : '—'}
+                ? `Est. ${Math.max(0, phaseAnalysis.cloudBaseFt).toLocaleString()} ft`
+                : '--'}
             </span>
-            {isLive && (
-              <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
-                · Spread {phaseAnalysis.dewPointSpreadF.toFixed(1)}°F · {skyCover.label}
-              </span>
-            )}
+            <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
+              {isLive
+                ? `· Spread ${phaseAnalysis.dewPointSpreadF.toFixed(1)}°F · ${skyCover.label}`
+                : '· Spread --'}
+            </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -514,7 +516,9 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
             </span>
             <span className="text-[10.5px] font-mono text-slate-500 dark:text-slate-400">
               {isLive ? phaseAnalysis.coolingRegimeLabel : 'Standby'} · Surface:{' '}
-              {phaseAnalysis.surfaceHazard === SurfaceHazardRisk.NONE
+              {!isLive
+                ? '--'
+                : phaseAnalysis.surfaceHazard === SurfaceHazardRisk.NONE
                 ? phaseAnalysis.fogRisk
                   ? 'Fog Risk'
                   : 'Clear'
@@ -647,29 +651,29 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
               </div>
               <span
                 className={`font-mono text-xs font-semibold ${
-                  isPressureFallWatchActive
+                  isLive && isPressureFallWatchActive
                     ? 'text-amber-600 dark:text-amber-400'
                     : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
-                {isPressureFallWatchActive ? 'Fall Watch' : telemetry.pressureTrend}
+                {!isLive ? '--' : isPressureFallWatchActive ? 'Fall Watch' : telemetry.pressureTrend}
               </span>
             </div>
 
             <div className="grid grid-cols-2 gap-2.5 mt-4">
               <MiniMetric
                 label="Barometric Pressure"
-                value={isLive ? `${telemetry.pressureInHg.toFixed(2)} inHg` : '—'}
+                value={isLive ? `${telemetry.pressureInHg.toFixed(2)} inHg` : '--'}
               />
               <MiniMetric
                 label="3h Pressure Δ"
                 value={
                   stormSummary.observations.length > 0
                     ? `${stormSummary.pressureDelta3HrInHg >= 0 ? '+' : ''}${stormSummary.pressureDelta3HrInHg.toFixed(2)} inHg`
-                    : '—'
+                    : '--'
                 }
                 accent={
-                  stormSummary.pressureDelta3HrInHg <= -0.06
+                  stormSummary.observations.length > 0 && stormSummary.pressureDelta3HrInHg <= -0.06
                     ? 'text-amber-600 dark:text-amber-400'
                     : undefined
                 }
@@ -679,7 +683,7 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
                 value={
                   stormSummary.windPoints.length > 0
                     ? `${formatWindValue(stormSummary.committedPeakGustMph, windUnit)} ${uLabel} ${degreesToCardinal(stormSummary.peakGustDirectionDeg)}`
-                    : '—'
+                    : '--'
                 }
                 accent="text-amber-600 dark:text-amber-400"
               />
@@ -688,7 +692,7 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
                 value={
                   stormSummary.windPoints.length > 0
                     ? `${formatWindValue(estStormPeak.estPeakGustMph, windUnit)} ${uLabel}`
-                    : '—'
+                    : '--'
                 }
                 accent="text-sky-600 dark:text-sky-400"
               />
@@ -700,29 +704,41 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
                   Air-Mass &amp; Cold Front Detector ({stormSummary.interval})
                 </span>
                 <span
-                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold border whitespace-nowrap ${frontalBadgeClass}`}
+                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold border whitespace-nowrap ${
+                    stormSummary.observations.length > 0
+                      ? frontalBadgeClass
+                      : 'bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700'
+                  }`}
                 >
-                  {frontal.label}
+                  {stormSummary.observations.length > 0 ? frontal.label : '--'}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono-tabular text-slate-600 dark:text-slate-300">
                 <span>
                   Shift:{' '}
-                  {frontal.windShiftType === 'steady'
+                  {stormSummary.observations.length === 0
+                    ? '--'
+                    : frontal.windShiftType === 'steady'
                     ? `Steady (${frontal.toCardinal})`
                     : `${frontal.windShiftType === 'veering' ? 'Veering' : 'Backing'} ${Math.abs(frontal.windShiftDeg)}° (${frontal.fromCardinal}→${frontal.toCardinal})`}
                 </span>
                 <span>
-                  ΔTd: {frontal.dewPointDeltaF >= 0 ? '+' : ''}
-                  {frontal.dewPointDeltaF.toFixed(1)}°F
+                  ΔTd:{' '}
+                  {stormSummary.observations.length === 0
+                    ? '--'
+                    : `${frontal.dewPointDeltaF >= 0 ? '+' : ''}${frontal.dewPointDeltaF.toFixed(1)}°F`}
                 </span>
                 <span>
-                  Rate: {frontal.pressureRateInHgHr >= 0 ? '+' : ''}
-                  {frontal.pressureRateInHgHr.toFixed(3)} inHg/hr
+                  Rate:{' '}
+                  {stormSummary.observations.length === 0
+                    ? '--'
+                    : `${frontal.pressureRateInHgHr >= 0 ? '+' : ''}${frontal.pressureRateInHgHr.toFixed(3)} inHg/hr`}
                 </span>
               </div>
               <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-                {frontal.summary}
+                {stormSummary.observations.length > 0
+                  ? frontal.summary
+                  : 'Connect your Tempest station to monitor air-mass shifts and barometric frontal passages.'}
               </p>
             </div>
           </div>
@@ -730,11 +746,13 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
           <div className="mt-4 pt-3 border-t border-[#E6ECF5] dark:border-[#1E293B] flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
             <span className="inline-flex items-center gap-1">
               <Wind className="w-3.5 h-3.5 text-slate-400" />
-              Mean Wind: {stormSummary.windPoints.length > 0 ? `${formatWindValue(stormSummary.avgWindMph, windUnit)} ${uLabel}` : '—'}
+              Mean Wind: {stormSummary.windPoints.length > 0 ? `${formatWindValue(stormSummary.avgWindMph, windUnit)} ${uLabel}` : '--'}
             </span>
             <span className="font-mono-tabular">
-              Temp Δ ({stormSummary.interval}): {stormSummary.tempDeltaF >= 0 ? '+' : ''}
-              {stormSummary.tempDeltaF.toFixed(1)}°F
+              Temp Δ ({stormSummary.interval}):{' '}
+              {stormSummary.observations.length > 0
+                ? `${stormSummary.tempDeltaF >= 0 ? '+' : ''}${stormSummary.tempDeltaF.toFixed(1)}°F`
+                : '--'}
             </span>
           </div>
         </div>
@@ -761,7 +779,9 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
             </div>
             <div className="flex items-center gap-2">
               <span className="font-mono-tabular text-xs font-semibold text-slate-600 dark:text-slate-300">
-                {stormSummary.lightningStrikeCount} strikes
+                {isLive || stormSummary.observations.length > 0
+                  ? `${stormSummary.lightningStrikeCount} strikes`
+                  : '--'}
               </span>
               <button
                 type="button"
@@ -806,7 +826,9 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
                       : 'font-semibold text-slate-900 dark:text-slate-100'
                   }
                 >
-                  {stormSummary.closestStrikeMi != null
+                  {!(isLive || stormSummary.observations.length > 0)
+                    ? '--'
+                    : stormSummary.closestStrikeMi != null
                     ? `${stormSummary.closestStrikeMi.toFixed(1)} mi`
                     : 'None in window'}
                 </span>

@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Bell,
   Check,
   CheckCircle2,
   Compass,
+  Droplets,
   Eye,
   EyeOff,
   Loader2,
@@ -26,10 +27,13 @@ import {
   computeAglHeightMultiplier,
   getMountainRidgeSectors,
   getValleyHollowSectors,
+  MAX_RAIN_GAUGE_MULTIPLIER,
   MAX_TRUE_NORTH_OFFSET_DEG,
+  MIN_RAIN_GAUGE_MULTIPLIER,
   MIN_TRUE_NORTH_OFFSET_DEG,
   VALLEY_COLD_POOL_BOUNDS,
 } from '../engine/calibration';
+import { formatWindValue, windUnitLabel } from '../engine/units';
 import {
   fetchAndComputeGpsCalibration,
   TopographicCalibrationOutcome,
@@ -82,6 +86,28 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [notifPerm, setNotifPerm] = useState(() => getNotificationPermission());
 
   const { stationConnection, siteCalibration } = preferences;
+  const activeWindUnit = preferences.windUnit;
+  const activeUnitLabel = windUnitLabel(activeWindUnit);
+
+  // Auto-populate account station/device list when opening Settings with a saved token
+  useEffect(() => {
+    const cleaned = sanitizePersonalAccessToken(preferences.personalAccessToken);
+    if (!cleaned || discoveredList.length > 0) return;
+    let cancelled = false;
+    weatherFlowClient
+      .discoverStations(cleaned)
+      .then((list) => {
+        if (!cancelled && list.length > 0) {
+          setDiscoveredList(list);
+        }
+      })
+      .catch(() => {
+        // Silent background lookup; explicit Discover & Connect reports errors
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [preferences.personalAccessToken, discoveredList.length]);
 
   const updateStation = (partial: Partial<StationConnectionConfig>) => {
     onUpdatePreferences((prev) => ({
@@ -323,31 +349,49 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           )}
         </div>
 
-        {/* Multi-station picker if token has >1 station */}
+        {/* Multi-station & multi-device dropdown when account has >1 station or Tempest device */}
         {discoveredList.length > 1 && (
-          <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-              Select Discovered Station
+          <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/75 border border-[#DCE3EE] dark:border-[#1E293B] p-3.5">
+            <label
+              htmlFor="tempest-station-device-select"
+              className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5"
+            >
+              Select Station / Device ({discoveredList.length} Tempest units found)
             </label>
-            <div className="flex flex-wrap gap-2">
+            <select
+              id="tempest-station-device-select"
+              value={`${stationConnection.stationId ?? ''}_${stationConnection.deviceId ?? ''}`}
+              onChange={(e) => {
+                const chosen = discoveredList.find(
+                  (st) => `${st.stationId ?? ''}_${st.deviceId ?? ''}` === e.target.value
+                );
+                if (chosen) {
+                  void handleSelectDiscoveredStation(chosen);
+                }
+              }}
+              className="w-full rounded-xl bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] px-3 py-2 text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:border-sky-500 cursor-pointer"
+            >
               {discoveredList.map((st) => {
-                const active = st.stationId === stationConnection.stationId;
+                const key = `${st.stationId ?? ''}_${st.deviceId ?? ''}`;
+                const devTag = st.deviceName
+                  ? ` · ${st.deviceName}`
+                  : st.sensorSerial
+                  ? ` · ${st.sensorSerial}`
+                  : '';
+                const aglTag =
+                  st.sensorAglMeters != null ? ` · ${st.sensorAglMeters.toFixed(1)}m AGL` : '';
                 return (
-                  <button
-                    key={st.stationId}
-                    type="button"
-                    onClick={() => handleSelectDiscoveredStation(st)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
-                      active
-                        ? 'bg-sky-500/15 border-sky-500 text-sky-700 dark:text-sky-300'
-                        : 'bg-[#F4F6FA] dark:bg-[#0B0F17] border-[#DCE3EE] dark:border-[#1E293B] text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    {st.stationName} ({st.stationId})
-                  </button>
+                  <option key={key} value={key}>
+                    {st.stationName}
+                    {devTag} (Station {st.stationId} · Device {st.deviceId}
+                    {aglTag})
+                  </option>
                 );
               })}
-            </div>
+            </select>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">
+              Switching station or Tempest device updates GPS elevation, mounting height, live stream, and terrain calibration automatically.
+            </p>
           </div>
         )}
 
@@ -558,8 +602,17 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       ? `${siteCalibration.stationElevationMeters.toFixed(1)} m (${Math.round(
                           siteCalibration.stationElevationMeters * 3.28084
                         )} ft)`
-                      : '—'}
+                      : '--'}
                   </div>
+                  {siteCalibration.demElevationMeters != null &&
+                    siteCalibration.stationElevationMeters != null &&
+                    Math.abs(
+                      siteCalibration.demElevationMeters - siteCalibration.stationElevationMeters
+                    ) >= 1 && (
+                      <div className="text-[10px] font-mono-tabular text-slate-500 dark:text-slate-400">
+                        DEM ref: {siteCalibration.demElevationMeters.toFixed(1)} m
+                      </div>
+                    )}
                 </div>
                 <div>
                   <div className="text-[10px] uppercase tracking-wider text-slate-500">
@@ -715,26 +768,89 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <input
               type="number"
               min={1.5}
-              max={20}
+              max={30}
               step={0.1}
               value={siteCalibration.sensorAglMeters ?? ''}
               placeholder="Default 10.0 m (WMO standard)"
               onChange={(e) => {
                 const raw = e.target.value.trim();
-                const val = raw === '' ? null : Number(raw);
+                const parsed = raw === '' ? null : Number(raw);
+                const val =
+                  parsed != null && Number.isFinite(parsed)
+                    ? Math.min(30, Math.max(0.5, parsed))
+                    : null;
                 onUpdatePreferences((prev) => ({
                   ...prev,
                   siteCalibration: {
                     ...prev.siteCalibration,
-                    sensorAglMeters: val != null && Number.isFinite(val) ? val : null,
+                    sensorAglMeters: val,
                   },
                 }));
               }}
               className="w-full rounded-lg bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-sky-500"
             />
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2">
-              Log-law height adjustment to WMO 10m standard reference height (1.5 m – 20 m).
+              Max 30 m / 100 ft · Log-law height adjustment to WMO 10m standard reference height (1.5 m – 30 m).
             </p>
+          </div>
+        </div>
+
+        {/* Rain Gauge Calibration Slider (0.80x – 1.30x) */}
+        <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Droplets className="w-4 h-4 text-sky-500 shrink-0" />
+              <div>
+                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Rain Gauge Calibration Multiplier
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Fine-tune Tempest haptic rain accumulation against a co-located CoCoRaHS / tipping-bucket gauge (default 1.00x).
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="font-mono-tabular text-xs font-bold text-sky-600 dark:text-sky-400">
+                {preferences.rainCalibrationTrim.toFixed(2)}x
+              </span>
+              {Math.abs(preferences.rainCalibrationTrim - 1.0) > 0.005 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdatePreferences((prev) => ({
+                      ...prev,
+                      rainCalibrationTrim: 1.0,
+                      siteCalibration: { ...prev.siteCalibration, rainGaugeMultiplier: 1.0 },
+                    }))
+                  }
+                  className="text-[11px] font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                >
+                  Reset 1.00x
+                </button>
+              )}
+            </div>
+          </div>
+          <input
+            type="range"
+            min={MIN_RAIN_GAUGE_MULTIPLIER}
+            max={MAX_RAIN_GAUGE_MULTIPLIER}
+            step={0.01}
+            value={preferences.rainCalibrationTrim}
+            onChange={(e) => {
+              const nextTrim = Number(e.target.value);
+              onUpdatePreferences((prev) => ({
+                ...prev,
+                rainCalibrationTrim: nextTrim,
+                siteCalibration: { ...prev.siteCalibration, rainGaugeMultiplier: nextTrim },
+              }));
+            }}
+            className="w-full tempest-slider bg-slate-200 dark:bg-slate-800 rounded-full h-1.5"
+            aria-label="Rain gauge calibration multiplier"
+          />
+          <div className="flex justify-between text-[10px] font-mono-tabular text-slate-500 dark:text-slate-400">
+            <span>{MIN_RAIN_GAUGE_MULTIPLIER.toFixed(2)}x</span>
+            <span>1.00x (Neutral)</span>
+            <span>{MAX_RAIN_GAUGE_MULTIPLIER.toFixed(2)}x</span>
           </div>
         </div>
 
@@ -746,7 +862,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 Valley Cold Pool Detection
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Flags nocturnal drainage inversions, frost risk, and freezing rain surface trapping when surrounding 3 km relief exceeds +20 m.
+                Auto-enabled for enclosed basins when surrounding terrain rises &gt; +30 m (~100 ft) across 3+ compass sectors without exposed hilltop drops.
               </p>
             </div>
             <input
@@ -764,100 +880,111 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   },
                 }))
               }
-              className="w-4 h-4 accent-sky-500 cursor-pointer"
+              className="w-4 h-4 accent-sky-500 cursor-pointer shrink-0"
+              aria-label="Enable Valley Cold Pool Detection"
             />
           </div>
 
-          {siteCalibration.valleyColdPool.enabled && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#E6ECF5] dark:border-[#1E293B]">
-              <div>
-                <div className="flex justify-between text-[11px] mb-1">
-                  <span className="text-slate-500">Ridge Relief</span>
-                  <span className="font-mono-tabular font-semibold">
-                    {siteCalibration.valleyColdPool.elevationOffsetFt} ft
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={VALLEY_COLD_POOL_BOUNDS.MIN_ELEVATION_OFFSET_FT}
-                  max={VALLEY_COLD_POOL_BOUNDS.MAX_ELEVATION_OFFSET_FT}
-                  step={25}
-                  value={siteCalibration.valleyColdPool.elevationOffsetFt}
-                  onChange={(e) =>
-                    onUpdatePreferences((prev) => ({
-                      ...prev,
-                      siteCalibration: {
-                        ...prev.siteCalibration,
-                        valleyColdPool: {
-                          ...prev.siteCalibration.valleyColdPool,
-                          elevationOffsetFt: Number(e.target.value),
-                        },
-                      },
-                    }))
-                  }
-                  className="w-full tempest-slider bg-slate-200 dark:bg-slate-800 rounded-full h-1.5"
-                />
+          <div
+            className={`grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2.5 border-t border-[#E6ECF5] dark:border-[#1E293B] transition-opacity ${
+              siteCalibration.valleyColdPool.enabled ? 'opacity-100' : 'opacity-65'
+            }`}
+          >
+            <div>
+              <div className="flex justify-between text-[11px] mb-1">
+                <span className="text-slate-500">Ridge Relief</span>
+                <span className="font-mono-tabular font-semibold text-slate-800 dark:text-slate-200">
+                  {siteCalibration.valleyColdPool.elevationOffsetFt} ft
+                </span>
               </div>
-
-              <div>
-                <div className="flex justify-between text-[11px] mb-1">
-                  <span className="text-slate-500">Calm Wind Limit</span>
-                  <span className="font-mono-tabular font-semibold">
-                    {siteCalibration.valleyColdPool.calmWindThresholdMph.toFixed(1)} mph
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={VALLEY_COLD_POOL_BOUNDS.MIN_CALM_WIND_THRESHOLD_MPH}
-                  max={VALLEY_COLD_POOL_BOUNDS.MAX_CALM_WIND_THRESHOLD_MPH}
-                  step={0.5}
-                  value={siteCalibration.valleyColdPool.calmWindThresholdMph}
-                  onChange={(e) =>
-                    onUpdatePreferences((prev) => ({
-                      ...prev,
-                      siteCalibration: {
-                        ...prev.siteCalibration,
-                        valleyColdPool: {
-                          ...prev.siteCalibration.valleyColdPool,
-                          calmWindThresholdMph: Number(e.target.value),
-                        },
+              <input
+                type="range"
+                min={VALLEY_COLD_POOL_BOUNDS.MIN_ELEVATION_OFFSET_FT}
+                max={VALLEY_COLD_POOL_BOUNDS.MAX_ELEVATION_OFFSET_FT}
+                step={25}
+                value={siteCalibration.valleyColdPool.elevationOffsetFt}
+                onChange={(e) =>
+                  onUpdatePreferences((prev) => ({
+                    ...prev,
+                    siteCalibration: {
+                      ...prev.siteCalibration,
+                      valleyColdPool: {
+                        ...prev.siteCalibration.valleyColdPool,
+                        elevationOffsetFt: Number(e.target.value),
                       },
-                    }))
-                  }
-                  className="w-full tempest-slider bg-slate-200 dark:bg-slate-800 rounded-full h-1.5"
-                />
-              </div>
-
-              <div>
-                <div className="flex justify-between text-[11px] mb-1">
-                  <span className="text-slate-500">Dew Pt Spread</span>
-                  <span className="font-mono-tabular font-semibold">
-                    ≤ {siteCalibration.valleyColdPool.dewPointSpreadThresholdF.toFixed(1)}°F
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={VALLEY_COLD_POOL_BOUNDS.MIN_DEW_POINT_SPREAD_F}
-                  max={VALLEY_COLD_POOL_BOUNDS.MAX_DEW_POINT_SPREAD_F}
-                  step={0.5}
-                  value={siteCalibration.valleyColdPool.dewPointSpreadThresholdF}
-                  onChange={(e) =>
-                    onUpdatePreferences((prev) => ({
-                      ...prev,
-                      siteCalibration: {
-                        ...prev.siteCalibration,
-                        valleyColdPool: {
-                          ...prev.siteCalibration.valleyColdPool,
-                          dewPointSpreadThresholdF: Number(e.target.value),
-                        },
-                      },
-                    }))
-                  }
-                  className="w-full tempest-slider bg-slate-200 dark:bg-slate-800 rounded-full h-1.5"
-                />
-              </div>
+                    },
+                  }))
+                }
+                className="w-full tempest-slider bg-slate-200 dark:bg-slate-800 rounded-full h-1.5"
+                aria-label="Valley Cold Pool ridge relief in feet"
+              />
             </div>
-          )}
+
+            <div>
+              <div className="flex justify-between text-[11px] mb-1">
+                <span className="text-slate-500">Calm Wind Limit</span>
+                <span className="font-mono-tabular font-semibold text-slate-800 dark:text-slate-200">
+                  {formatWindValue(
+                    siteCalibration.valleyColdPool.calmWindThresholdMph,
+                    activeWindUnit,
+                    1
+                  )}{' '}
+                  {activeUnitLabel}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={VALLEY_COLD_POOL_BOUNDS.MIN_CALM_WIND_THRESHOLD_MPH}
+                max={VALLEY_COLD_POOL_BOUNDS.MAX_CALM_WIND_THRESHOLD_MPH}
+                step={0.5}
+                value={siteCalibration.valleyColdPool.calmWindThresholdMph}
+                onChange={(e) =>
+                  onUpdatePreferences((prev) => ({
+                    ...prev,
+                    siteCalibration: {
+                      ...prev.siteCalibration,
+                      valleyColdPool: {
+                        ...prev.siteCalibration.valleyColdPool,
+                        calmWindThresholdMph: Number(e.target.value),
+                      },
+                    },
+                  }))
+                }
+                className="w-full tempest-slider bg-slate-200 dark:bg-slate-800 rounded-full h-1.5"
+                aria-label="Valley Cold Pool calm wind threshold"
+              />
+            </div>
+
+            <div>
+              <div className="flex justify-between text-[11px] mb-1">
+                <span className="text-slate-500">Dew Pt Spread</span>
+                <span className="font-mono-tabular font-semibold text-slate-800 dark:text-slate-200">
+                  ≤ {siteCalibration.valleyColdPool.dewPointSpreadThresholdF.toFixed(1)}°F
+                </span>
+              </div>
+              <input
+                type="range"
+                min={VALLEY_COLD_POOL_BOUNDS.MIN_DEW_POINT_SPREAD_F}
+                max={VALLEY_COLD_POOL_BOUNDS.MAX_DEW_POINT_SPREAD_F}
+                step={0.5}
+                value={siteCalibration.valleyColdPool.dewPointSpreadThresholdF}
+                onChange={(e) =>
+                  onUpdatePreferences((prev) => ({
+                    ...prev,
+                    siteCalibration: {
+                      ...prev.siteCalibration,
+                      valleyColdPool: {
+                        ...prev.siteCalibration.valleyColdPool,
+                        dewPointSpreadThresholdF: Number(e.target.value),
+                      },
+                    },
+                  }))
+                }
+                className="w-full tempest-slider bg-slate-200 dark:bg-slate-800 rounded-full h-1.5"
+                aria-label="Valley Cold Pool dew point spread threshold"
+              />
+            </div>
+          </div>
         </div>
       </section>
 
@@ -891,7 +1018,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               <div className="flex justify-between text-xs mb-1.5">
                 <span className="text-slate-600 dark:text-slate-400">High Gust Alert Threshold</span>
                 <span className="font-mono-tabular font-bold text-amber-600 dark:text-amber-400">
-                  {preferences.gustThresholdMph.toFixed(0)} mph
+                  {formatWindValue(preferences.gustThresholdMph, activeWindUnit, 0)} {activeUnitLabel}
                 </span>
               </div>
               <input
@@ -908,6 +1035,17 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 }
                 className="w-full tempest-slider bg-slate-200 dark:bg-slate-800 rounded-full h-1.5"
               />
+              <div className="flex justify-between text-[10px] font-mono-tabular text-slate-400 dark:text-slate-500 mt-1">
+                <span>
+                  {formatWindValue(5, activeWindUnit, 0)} {activeUnitLabel}
+                </span>
+                <span>
+                  {formatWindValue(30, activeWindUnit, 0)} {activeUnitLabel}
+                </span>
+                <span>
+                  {formatWindValue(60, activeWindUnit, 0)} {activeUnitLabel}
+                </span>
+              </div>
             </div>
 
             <div>
@@ -956,7 +1094,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   onTriggerTestInAppAlert();
                   sendBrowserNotification({
                     title: 'Tempest Wind Alert Test',
-                    body: `Gust threshold (${preferences.gustThresholdMph} mph) and lightning radar (${preferences.lightningAlertDistanceMi} mi) alerts are active.`,
+                    body: `Gust threshold (${formatWindValue(preferences.gustThresholdMph, activeWindUnit, 0)} ${activeUnitLabel}) and lightning radar (${preferences.lightningAlertDistanceMi} mi) alerts are active.`,
                     tag: 'tempest_test',
                     cooldownMs: 0,
                     enabled: preferences.browserNotificationsEnabled,

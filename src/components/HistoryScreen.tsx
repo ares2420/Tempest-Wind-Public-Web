@@ -466,7 +466,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
           value={
             rawPoints.length > 0
               ? `${formatWindValue(show10m ? openSummary.estPeakGustMph : rawSummary.peakGustMph, windUnit)} ${uLabel}`
-              : '—'
+              : '--'
           }
           sub={
             rawPoints.length > 0 && show10m
@@ -480,19 +480,19 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
           value={
             rawPoints.length > 0
               ? `${formatWindValue(show10m ? openSummary.estAvgWindMph : rawSummary.avgMph, windUnit)} ${uLabel}`
-              : '—'
+              : '--'
           }
           sub={rawPoints.length > 0 ? `${rawPoints.length.toLocaleString()} observations` : 'No data yet'}
           accent="text-sky-600 dark:text-sky-400"
         />
         <KpiCard
           label="Raw Haptic Rain"
-          value={rawPoints.length > 0 ? `${rawSummary.rawRainIn.toFixed(2)} in` : '—'}
+          value={rawPoints.length > 0 ? `${rawSummary.rawRainIn.toFixed(2)} in` : '--'}
           sub="Direct obs_st[12] register"
         />
         <KpiCard
           label="Calibrated Rain"
-          value={rawPoints.length > 0 ? `${rawSummary.calRainIn.toFixed(2)} in` : '—'}
+          value={rawPoints.length > 0 ? `${rawSummary.calRainIn.toFixed(2)} in` : '--'}
           sub={`Gauge trim ×${rainCalibrationTrim.toFixed(2)}`}
           accent="text-emerald-600 dark:text-emerald-400"
         />

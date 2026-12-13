@@ -666,19 +666,18 @@ export function analyzeFrontalBoundary(params: {
       ? `steady ${toCardinal}`
       : `${windShiftType} ${Math.abs(windShiftDeg)}° (${fromCardinal} → ${toCardinal})`;
 
-  // 1. Active Storm Front: sharp wind shift + gust surge + rapid pressure inflection/rebound
-  const hasSharpWindShift = absShift >= 35;
+  // 1. Active Storm Front: strict cold-front signature requiring a dew point drop (<= -3.0°F, never a rise),
+  //    a sustained wind shift (>= 45°), a clear barometric fall-then-rise inflection (>= 0.04 inHg), and a gust surge.
+  const hasSharpWindShift = absShift >= 45;
+  const hasDewPointDrop = dewPointDeltaF <= -3.0;
   const hasGustSurge = recentPeakGust >= 18.0 || gustSurgeMph >= 9.0;
-  const hasStormPressureSig =
-    hasFallThenRiseInflection ||
-    pressureReboundInHg >= 0.035 ||
-    pressureRateInHgHr >= 0.025 ||
-    pressureDelta3HrInHg <= -0.07;
+  const hasStrongPressureInflection =
+    hasFallThenRiseInflection &&
+    pressureTroughDropInHg <= -0.04 &&
+    pressureReboundInHg >= 0.04;
 
-  if (hasSharpWindShift && hasGustSurge && (hasStormPressureSig || dewPointDeltaF <= -4.0)) {
-    const inflectionDetail = hasFallThenRiseInflection
-      ? `barometric trough inflection (${pressureTroughDropInHg.toFixed(2)} then +${pressureReboundInHg.toFixed(2)} inHg)`
-      : `barometer ${pressureRateInHgHr >= 0 ? '+' : ''}${pressureRateInHgHr.toFixed(3)} inHg/hr`;
+  if (hasSharpWindShift && hasDewPointDrop && hasStrongPressureInflection && hasGustSurge) {
+    const inflectionDetail = `barometric trough inflection (${pressureTroughDropInHg.toFixed(2)} then +${pressureReboundInHg.toFixed(2)} inHg)`;
     return {
       regime: FrontalRegime.ACTIVE_STORM_FRONT,
       label: 'Active Storm Front',
@@ -692,7 +691,7 @@ export function analyzeFrontalBoundary(params: {
       pressureReboundInHg,
       hasFallThenRiseInflection,
       gustSurgeMph,
-      summary: `Active storm front passage: wind ${shiftLabel} with gust surge to ${recentPeakGust.toFixed(0)} mph, ΔTd ${dewPointDeltaF >= 0 ? '+' : ''}${dewPointDeltaF.toFixed(1)}°F, and ${inflectionDetail}.`,
+      summary: `Active storm front passage: wind ${shiftLabel} with gust surge to ${recentPeakGust.toFixed(0)} mph, ΔTd ${dewPointDeltaF.toFixed(1)}°F, and ${inflectionDetail}.`,
     };
   }
 
@@ -801,16 +800,16 @@ export function classifyPrecipitationPhase(params: {
   } = params;
 
   const spreadF = Math.max(0, airTempF - dewPointF);
-  // Espy Lifted Condensation Level (LCL) cloud base altitude in feet
-  const cloudBaseFt = Math.round((spreadF / 4.4) * 1000);
+  // Espy Lifted Condensation Level (LCL) cloud base altitude in feet, clamped >= 0
+  const cloudBaseFt = Math.max(0, Math.round((spreadF / 4.4) * 1000));
   const cloudBaseStatus =
     cloudBaseFt < 1000
-      ? `Fog / Near Surface (~${cloudBaseFt.toLocaleString()} ft)`
+      ? `Fog / Near Surface (Est. ${cloudBaseFt.toLocaleString()} ft)`
       : cloudBaseFt < 3000
-      ? `Low Ceiling (~${cloudBaseFt.toLocaleString()} ft)`
+      ? `Low Ceiling (Est. ${cloudBaseFt.toLocaleString()} ft)`
       : cloudBaseFt < 6500
-      ? `Mid-Level Deck (~${cloudBaseFt.toLocaleString()} ft)`
-      : `Clear / High Base (~${cloudBaseFt.toLocaleString()} ft)`;
+      ? `Mid-Level Deck (Est. ${cloudBaseFt.toLocaleString()} ft)`
+      : `Clear / High Base (Est. ${cloudBaseFt.toLocaleString()} ft)`;
 
   // Active haptic rain strictly suppresses "Clear Radiational Cooling" labels
   const isActivePrecip = rainRateInHr >= 0.008 || isHapticPrecipOnsetActive;
@@ -977,7 +976,7 @@ export function classifyPrecipitationPhase(params: {
       );
     } else if (fogRisk) {
       sentences.push(
-        `Narrow dew point spread (${spreadF.toFixed(1)}°F, LCL ~${cloudBaseFt.toLocaleString()} ft) favors shallow radiation fog.`
+        `Narrow dew point spread (${spreadF.toFixed(1)}°F, LCL Est. ${cloudBaseFt.toLocaleString()} ft) favors shallow radiation fog.`
       );
     }
 

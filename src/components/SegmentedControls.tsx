@@ -99,7 +99,7 @@ export const StreamStatusInline: React.FC<{
 
   const statusLabel =
     status.kind === 'connected'
-      ? 'Live WebSocket'
+      ? 'LIVE • 3s'
       : status.kind === 'connecting'
       ? 'Connecting...'
       : status.kind === 'reconnecting'

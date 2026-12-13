@@ -346,38 +346,59 @@ class WeatherFlowClient {
     const data = await this.fetchWeatherFlowJson('/stations', cleaned);
     const stations: RawStationMetadataDto[] = Array.isArray(data?.stations) ? data.stations : [];
 
-    return stations
-      .filter((st) => st.station_id != null && Array.isArray(st.devices) && st.devices.length > 0)
-      .map((st) => {
-        const devices = st.devices ?? [];
-        const tempestDevice =
-          devices.find((d) => d.device_type?.toUpperCase() === 'ST' && d.device_id != null) ??
-          devices.find((d) => d.device_id != null);
+    const results: StationConnectionConfig[] = [];
 
-        const rawElev = st.station_meta?.elevation ?? st.elevation;
-        const stationElevationM =
-          typeof rawElev === 'number' && Number.isFinite(rawElev) && rawElev >= -500 && rawElev <= 9000
-            ? rawElev
-            : null;
+    for (const st of stations) {
+      if (st.station_id == null || !Array.isArray(st.devices) || st.devices.length === 0) {
+        continue;
+      }
+      const devices = st.devices;
+      const stDevices = devices.filter(
+        (d) => d.device_type?.toUpperCase() === 'ST' && d.device_id != null
+      );
+      const targetDevices =
+        stDevices.length > 0
+          ? stDevices
+          : devices.filter((d) => d.device_id != null).slice(0, 1);
 
-        const rawAgl = tempestDevice?.device_meta?.agl;
+      const rawElev = st.station_meta?.elevation ?? st.elevation;
+      const stationElevationM =
+        typeof rawElev === 'number' && Number.isFinite(rawElev) && rawElev >= -500 && rawElev <= 9000
+          ? rawElev
+          : null;
+
+      const stationBaseName =
+        st.name?.trim() || st.public_name?.trim() || `Station ${st.station_id}`;
+      const lat =
+        typeof st.latitude === 'number' && Number.isFinite(st.latitude) ? st.latitude : null;
+      const lon =
+        typeof st.longitude === 'number' && Number.isFinite(st.longitude) ? st.longitude : null;
+      const tz = st.timezone ?? '';
+
+      for (const dev of targetDevices) {
+        const rawAgl = dev.device_meta?.agl;
         const sensorAglM =
           typeof rawAgl === 'number' && Number.isFinite(rawAgl) && rawAgl >= 0.2 && rawAgl <= 100
             ? rawAgl
             : null;
+        const rawDeviceName = dev.device_meta?.name?.trim() || '';
 
-        return {
-          stationName: st.name?.trim() || st.public_name?.trim() || `Station ${st.station_id}`,
+        results.push({
+          stationName: stationBaseName,
+          deviceName: rawDeviceName,
           stationId: st.station_id ?? null,
-          deviceId: tempestDevice?.device_id ?? null,
-          sensorSerial: tempestDevice?.serial_number ?? '',
-          latitudeDeg: typeof st.latitude === 'number' && Number.isFinite(st.latitude) ? st.latitude : null,
-          longitudeDeg: typeof st.longitude === 'number' && Number.isFinite(st.longitude) ? st.longitude : null,
+          deviceId: dev.device_id ?? null,
+          sensorSerial: dev.serial_number ?? '',
+          latitudeDeg: lat,
+          longitudeDeg: lon,
           elevationMeters: stationElevationM,
           sensorAglMeters: sensorAglM,
-          timezoneId: st.timezone ?? '',
-        };
-      });
+          timezoneId: tz,
+        });
+      }
+    }
+
+    return results;
   }
 
   public async fetchDeviceHistory(params: {
