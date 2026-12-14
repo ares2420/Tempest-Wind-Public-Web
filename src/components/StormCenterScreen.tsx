@@ -1099,12 +1099,12 @@ const MiniMetric: React.FC<{ label: string; value: string; accent?: string }> = 
   value,
   accent,
 }) => (
-  <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-2.5 sm:p-3">
-    <div className="text-[10px] text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">
+  <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-2.5 sm:p-3 min-w-0">
+    <div className="text-[10px] sm:text-[11px] leading-snug text-slate-500 dark:text-slate-400 uppercase tracking-wider break-words">
       {label}
     </div>
     <div
-      className={`text-xs sm:text-sm font-mono-tabular font-bold mt-0.5 truncate ${
+      className={`text-xs sm:text-sm leading-snug font-mono-tabular font-bold mt-0.5 break-words ${
         accent ?? 'text-slate-900 dark:text-slate-100'
       }`}
     >

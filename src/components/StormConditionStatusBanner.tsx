@@ -279,7 +279,11 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
     } else {
       headline = 'Low-Level Shear Watch';
     }
-    primaryDetail = reasons.join(' • ') || phaseAnalysis.rationale;
+    const cleanReasons = reasons.map((r) => {
+      const escaped = headline.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return r.replace(new RegExp(`^(?:${escaped}\\s*[:\\-–—•]\\s*)+`, 'i'), '').trim();
+    });
+    primaryDetail = cleanReasons.join(' • ') || phaseAnalysis.rationale;
   } else if (hasLiveData && level === StormConditionLevel.WATCH) {
     const reasons: string[] = [];
 

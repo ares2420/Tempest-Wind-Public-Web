@@ -574,6 +574,8 @@ const KpiCard: React.FC<{
     >
       {value}
     </div>
-    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">{sub}</div>
+    <div className="text-[11px] sm:text-xs leading-snug text-slate-500 dark:text-slate-400 mt-0.5 break-words">
+      {sub}
+    </div>
   </div>
 );

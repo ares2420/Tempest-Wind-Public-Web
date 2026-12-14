@@ -115,10 +115,10 @@ export const OpenTerrainWindCard: React.FC<{
         <div className="flex items-center gap-2 min-w-0">
           <Wind className="w-4 h-4 text-sky-500 shrink-0" />
           <div className="min-w-0">
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 leading-snug">
               10m Open-Terrain Wind Estimate
             </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+            <p className="text-[11px] sm:text-xs leading-snug text-slate-500 dark:text-slate-400 mt-0.5 break-words">
               {est.sectorLabel} · ×{est.effectiveMultiplier.toFixed(2)} transfer factor
             </p>
           </div>

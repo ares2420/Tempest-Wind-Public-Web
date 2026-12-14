@@ -65,6 +65,7 @@ import {
   loadAlertHistory,
   loadPreferences,
   mergeAndDeduplicateAlertLog,
+  sanitizeAlertMessage,
   saveAlertHistory,
   savePreferences,
 } from './services/storage';
@@ -190,13 +191,14 @@ export default function App() {
       alertCooldownRef.current[key] = now;
 
       const id = `${key}_${now}`;
+      const cleanMessage = sanitizeAlertMessage(title, message);
       const newAlert: InAppAlert = {
         id,
         eventKey: key,
         source: 'live',
         level,
         title,
-        message,
+        message: cleanMessage,
         timestampMs: now,
       };
       setAlerts((prev) => [newAlert, ...prev].slice(0, 3));
@@ -211,7 +213,7 @@ export default function App() {
 
       sendBrowserNotification({
         title,
-        body: message,
+        body: cleanMessage,
         tag: key,
         cooldownMs,
         enabled: prefsRef.current.browserNotificationsEnabled,

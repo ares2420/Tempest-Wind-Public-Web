@@ -22,6 +22,7 @@ import {
   isFrontalPassageRegime,
 } from './meteorology';
 import { degreesToCardinal, formatWindValue, windUnitLabel } from './units';
+import { sanitizeAlertMessage } from '../services/storage';
 
 export const ALERT_DEDUP_COOLDOWN_MS = 60 * 60_000; // Strict 60-minute deduplication per event type
 export const MAX_PERSISTED_ALERTS = 200;
@@ -121,7 +122,7 @@ export function scanHistoricalAlertsFromObservations(
       source: 'backfill',
       level,
       title,
-      message,
+      message: sanitizeAlertMessage(title, message),
       timestampMs,
     });
   };

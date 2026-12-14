@@ -28,6 +28,20 @@ export function inferAlertEventKey(alert: InAppAlert): string {
   return alert.title.toLowerCase().replace(/[^a-z0-9]+/g, '_');
 }
 
+export function sanitizeAlertMessage(title: string, message: string): string {
+  const cleanTitle = title.trim();
+  let cleanMsg = message.trim();
+  if (cleanTitle.length > 0) {
+    const escaped = cleanTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const prefixRe = new RegExp(`^(?:${escaped}\\s*[:\\-–—•]\\s*)+`, 'i');
+    cleanMsg = cleanMsg.replace(prefixRe, '').trim();
+  }
+  if (cleanMsg.length > 0) {
+    cleanMsg = cleanMsg.charAt(0).toUpperCase() + cleanMsg.slice(1);
+  }
+  return cleanMsg;
+}
+
 export function mergeAndDeduplicateAlertLog(
   existing: InAppAlert[],
   incoming: InAppAlert[],
@@ -68,7 +82,11 @@ export function mergeAndDeduplicateAlertLog(
       lastByKey.set(key, item.timestampMs);
     }
     seenIds.add(item.id);
-    accepted.push({ ...item, eventKey: key });
+    accepted.push({
+      ...item,
+      eventKey: key,
+      message: sanitizeAlertMessage(item.title, item.message),
+    });
   }
 
   // Return newest first, capped at newest 200 events

@@ -864,7 +864,6 @@ export function evaluateApproachingSystem(params: {
   }
 
   const reasons: string[] = [];
-  if (hasSteepDrop) reasons.push(`steep drop ${pressureDelta3HrInHg.toFixed(2)} inHg/3h`);
   if (hasMoistureOrStratus) {
     reasons.push(
       dewPointSpreadF <= 5.0
@@ -875,15 +874,18 @@ export function evaluateApproachingSystem(params: {
   if (hasSustainedOvercast) {
     reasons.push(`overcast ${Math.round(overcastContinuousMinutes)}m`);
   }
+  if (hasSteepDrop && reasons.length === 0) {
+    reasons.push('steep regional pressure drop');
+  }
 
-  const triggerReason = reasons.join(' · ');
+  const triggerReason = reasons.join(' • ');
   return {
     active: true,
     blockedBySolarTide: false,
     pressureDelta3HrInHg,
     pressureDelta1HrInHg,
     triggerReason,
-    summary: `Approaching System: falling ${pressureDelta3HrInHg.toFixed(2)} inHg/3h (${pressureDelta1HrInHg.toFixed(2)} inHg/1h) with ${triggerReason}.`,
+    summary: `Falling ${pressureDelta3HrInHg.toFixed(2)} inHg/3h (${pressureDelta1HrInHg.toFixed(2)} inHg/1h) • ${triggerReason}`,
   };
 }
 

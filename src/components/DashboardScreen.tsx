@@ -748,7 +748,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
               value={isLiveData ? `${telemetry.pressureInHg.toFixed(2)} inHg` : '--'}
               subtitle={
                 isLiveData
-                  ? `${synopticPressure.label ?? (telemetry.pressureTrend.charAt(0).toUpperCase() + telemetry.pressureTrend.slice(1))} · ${airDensityKgM3.toFixed(2)} kg/m³`
+                  ? `${synopticPressure.label ?? (telemetry.pressureTrend.charAt(0).toUpperCase() + telemetry.pressureTrend.slice(1))} • ${airDensityKgM3.toFixed(2)} kg/m³`
                   : 'Raw hardware (inHg)'
               }
             />
@@ -887,21 +887,21 @@ const SensorTile: React.FC<{
   subtitleClass?: string;
   trailingBadge?: React.ReactNode;
 }> = ({ icon, title, value, subtitle, subtitleClass, trailingBadge }) => (
-  <div className="rounded-2xl bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-3.5">
-    <div className="flex items-center justify-between gap-1.5">
+  <div className="rounded-2xl bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-3 sm:p-3.5 flex flex-col justify-between min-w-0">
+    <div className="flex items-center justify-between gap-1.5 min-w-0">
       <div className="flex items-center gap-1.5 min-w-0">
-        {icon}
-        <span className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400 truncate">
+        <span className="shrink-0">{icon}</span>
+        <span className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 leading-snug">
           {title}
         </span>
       </div>
       {trailingBadge}
     </div>
-    <div className="text-[15px] font-mono-tabular font-bold text-slate-900 dark:text-slate-100 mt-1.5 truncate">
+    <div className="text-sm sm:text-[15px] font-mono-tabular font-bold text-slate-900 dark:text-slate-100 mt-1.5 leading-snug break-words">
       {value}
     </div>
     <div
-      className={`text-[11px] mt-0.5 truncate ${
+      className={`text-[11px] sm:text-xs leading-snug mt-0.5 break-words ${
         subtitleClass ?? 'text-slate-500 dark:text-slate-400'
       }`}
     >
