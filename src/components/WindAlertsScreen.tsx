@@ -23,7 +23,12 @@ import {
   WindUnit,
 } from '../engine/types';
 import { estimateOpenTerrainWind } from '../engine/calibration';
-import { classifyPrecipitationPhase, surfaceHazardCompactLabel } from '../engine/meteorology';
+import {
+  classifyPrecipitationPhase,
+  estimateSkyCover,
+  isFrontalPassageRegime,
+  surfaceHazardCompactLabel,
+} from '../engine/meteorology';
 import {
   clamp,
   convertWindFromMph,
@@ -115,6 +120,29 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
     [liveTick, openTerrainTrim, siteCalibration]
   );
 
+  const resolvedElevationMeters =
+    stationConnection.elevationMeters ?? siteCalibration.stationElevationMeters ?? null;
+
+  const skyCover = useMemo(
+    () =>
+      estimateSkyCover({
+        solarRadiationWm2: telemetry.solarRadiationWm2,
+        timestampMs: telemetry.lastUpdatedMs || Date.now(),
+        latitudeDeg: stationConnection.latitudeDeg,
+        longitudeDeg: stationConnection.longitudeDeg,
+        timezoneId: stationConnection.timezoneId,
+        elevationMeters: resolvedElevationMeters,
+      }),
+    [
+      telemetry.solarRadiationWm2,
+      telemetry.lastUpdatedMs,
+      stationConnection.latitudeDeg,
+      stationConnection.longitudeDeg,
+      stationConnection.timezoneId,
+      resolvedElevationMeters,
+    ]
+  );
+
   const phaseAnalysis = useMemo(
     () =>
       classifyPrecipitationPhase({
@@ -124,19 +152,26 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
         deltaTF: telemetry.deltaTF,
         rainRateInHr: stormSummary.liveRainRateInHr,
         dewPointDelta1HrF: stormSummary.dewPointDelta1HrF,
+        dewPointDelta3HrF: stormSummary.dewPointDelta3HrF,
         tempDeltaF: stormSummary.tempDeltaF,
+        tempDelta3HrF: stormSummary.tempDelta3HrF,
         windowLabel: stormSummary.interval,
         solarRadiationWm2: telemetry.solarRadiationWm2,
         rainAccum12HrIn: stormSummary.rainAccum12HrIn,
         rawAvgWindMph: telemetry.windAvg1mMph,
+        est10mAvgWindMph: liveEst.estSustainedMph,
         isHapticPrecipOnsetActive: stormSummary.isHapticPrecipOnsetActive,
         isDewPointSpreadNarrowing: stormSummary.isDewPointSpreadNarrowing,
         isValleyColdPool: stormSummary.isValleyColdPool,
+        isColdAirAdvection: stormSummary.isColdAirAdvection,
+        frontalBoundary: stormSummary.frontalBoundary,
         windDirectionDeg: telemetry.windDirectionDeg,
         pressureDelta3HrInHg: stormSummary.pressureDelta3HrInHg,
+        pressureDelta1HrInHg: stormSummary.pressureDelta1HrInHg,
+        skyCover,
         siteCalibration,
       }),
-    [telemetry, stormSummary, siteCalibration]
+    [telemetry, stormSummary, liveEst.estSustainedMph, skyCover, siteCalibration]
   );
 
   const activePeakGustMph = Math.max(liveTick.gustMph, stormSummary.committedPeakGustMph);
@@ -553,13 +588,36 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
           <div className="space-y-2">
             <WatchRow
               icon={<Gauge className="w-3.5 h-3.5 text-indigo-500" />}
-              label="Barometric Fall Watch (≤ −0.06 inHg / 3h)"
+              label="Approaching System (3h ≤ −0.03 & 1h ≤ −0.01 inHg)"
               value={
                 stormSummary.observations.length > 0
-                  ? `${stormSummary.pressureDelta3HrInHg >= 0 ? '+' : ''}${stormSummary.pressureDelta3HrInHg.toFixed(2)} inHg`
+                  ? stormSummary.approachingSystem.active
+                    ? `Active (${stormSummary.pressureDelta3HrInHg.toFixed(2)} inHg/3h)`
+                    : `${stormSummary.pressureDelta3HrInHg >= 0 ? '+' : ''}${stormSummary.pressureDelta3HrInHg.toFixed(2)} inHg/3h`
                   : '—'
               }
-              active={isPressureFallWatchActive}
+              active={stormSummary.approachingSystem.active || isPressureFallWatchActive}
+            />
+            <WatchRow
+              icon={<Wind className="w-3.5 h-3.5 text-amber-500" />}
+              label="Squall Line / Gusty & Frontal Detector"
+              value={
+                stormSummary.squallLine.active
+                  ? 'Squall Line / Gust Front'
+                  : stormSummary.gustyConditions.lowLevelShearWatchActive
+                  ? 'Low-Level Shear Watch'
+                  : isFrontalPassageRegime(stormSummary.frontalBoundary.regime)
+                  ? stormSummary.frontalBoundary.label
+                  : stormSummary.gustyConditions.active
+                  ? `Gusty (${stormSummary.gustyConditions.gustFactor.toFixed(1)}×)`
+                  : 'Steady'
+              }
+              active={
+                stormSummary.squallLine.active ||
+                stormSummary.gustyConditions.lowLevelShearWatchActive ||
+                stormSummary.gustyConditions.active ||
+                isFrontalPassageRegime(stormSummary.frontalBoundary.regime)
+              }
             />
             <WatchRow
               icon={<CloudRain className="w-3.5 h-3.5 text-sky-500" />}
@@ -578,10 +636,12 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
               label="Surface Hazard (Black Ice / Frost)"
               value={
                 phaseAnalysis.surfaceHazard === SurfaceHazardRisk.NONE
-                  ? 'Clear'
+                  ? phaseAnalysis.isActiveFog
+                    ? 'Active Fog'
+                    : 'Clear'
                   : surfaceHazardCompactLabel(phaseAnalysis.surfaceHazard)
               }
-              active={phaseAnalysis.surfaceHazard !== SurfaceHazardRisk.NONE}
+              active={phaseAnalysis.surfaceHazard !== SurfaceHazardRisk.NONE || phaseAnalysis.isActiveFog}
             />
           </div>
         </div>
@@ -592,10 +652,10 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
         <div className="flex items-center justify-between gap-3 mb-3">
           <div>
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Recent Alert Log
+              Recent Alert Events
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Live gust, lightning, precipitation onset, and test alerts triggered in this session
+              Live gusts, lightning, approaching systems, frontal passages, squall lines &amp; rain onset (60-min deduplication)
             </p>
           </div>
           {alertHistory.length > 0 && (

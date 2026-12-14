@@ -120,3 +120,45 @@ input[type="range"].tempest-graduated-slider::-moz-range-thumb {
 .dark input[type="range"].tempest-graduated-slider::-moz-range-thumb {
   border-color: #0b0f17;
 }
+
+/* Continuous seamless horizontal marquee for pinned top alert banner */
+@keyframes tempest-banner-marquee {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.tempest-marquee-viewport {
+  overflow: hidden;
+  width: 100%;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    #000 12px,
+    #000 calc(100% - 12px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    #000 12px,
+    #000 calc(100% - 12px),
+    transparent 100%
+  );
+}
+
+.tempest-marquee-track {
+  display: flex;
+  width: max-content;
+  will-change: transform;
+  animation: tempest-banner-marquee var(--marquee-duration, 24s) linear infinite;
+}
+
+.tempest-marquee-viewport:hover .tempest-marquee-track,
+.tempest-marquee-viewport:focus-within .tempest-marquee-track {
+  animation-play-state: paused;
+}
+

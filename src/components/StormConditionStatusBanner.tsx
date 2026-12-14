@@ -1,19 +1,32 @@
 import React from 'react';
-import { AlertTriangle, CheckCircle2, CloudLightning, CloudRain, ShieldAlert, Wind } from 'lucide-react';
 import {
-  FrontalRegime,
+  AlertTriangle,
+  CheckCircle2,
+  CloudFog,
+  CloudLightning,
+  CloudRain,
+  ShieldAlert,
+  Wind,
+} from 'lucide-react';
+import {
+  PrecipitationPhase,
   PrecipitationPhaseAnalysis,
   SiteCalibrationConfig,
   SkyCoverEstimate,
   StormConditionLevel,
   StormTelemetrySummary,
   SurfaceHazardRisk,
+  SynopticPressureRegime,
   ValleyColdPoolStage,
   WindTelemetry,
   WindUnit,
 } from '../engine/types';
 import { estimateOpenTerrainWind } from '../engine/calibration';
-import { resolveStormConditionLevel } from '../engine/meteorology';
+import {
+  isFrontalPassageRegime,
+  resolveStormConditionLevel,
+  resolveSynopticPressureRegime,
+} from '../engine/meteorology';
 import { degreesToCardinal, formatWindValue, windUnitLabel } from '../engine/units';
 
 interface StormConditionStatusBannerProps {
@@ -34,7 +47,14 @@ interface StormConditionStatusBannerProps {
   skyCover: SkyCoverEstimate;
   siteCalibration: SiteCalibrationConfig;
   isConfigured: boolean;
+  pinned?: boolean;
   onOpenStormCenter?: () => void;
+}
+
+interface CoActivePill {
+  id: string;
+  label: string;
+  toneClass: string;
 }
 
 export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProps> = ({
@@ -55,21 +75,14 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
   skyCover,
   siteCalibration,
   isConfigured,
+  pinned = false,
   onOpenStormCenter,
 }) => {
   const hasLiveData = isConfigured && (telemetry.isVerifiedLive || summary.observations.length > 0);
   const frontal = summary.frontalBoundary;
-  const level = hasLiveData
-    ? resolveStormConditionLevel({
-        gustTriggered,
-        lightningTriggered,
-        pressureFallWatchActive,
-        phaseAnalysis,
-        liveRainRateInHr: summary.liveRainRateInHr,
-        isHapticPrecipOnsetActive: summary.isHapticPrecipOnsetActive,
-        frontalRegime: frontal.regime,
-      })
-    : StormConditionLevel.QUIET;
+  const approaching = summary.approachingSystem;
+  const squall = summary.squallLine;
+  const gusty = summary.gustyConditions;
 
   const estPeak = estimateOpenTerrainWind(
     summary.avgWindMph,
@@ -80,87 +93,256 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
     true
   );
 
+  const uLabel = windUnitLabel(unit);
   const calibratedEventRain = rainEventTotalIn * rainCalibrationTrim;
 
+  // Elevated Wind / Gust Watch: approaching threshold (>= 80% of gust threshold, min 12 mph) or brisk 10m open peak (>= 20 mph)
+  const elevatedWindWatchActive =
+    hasLiveData &&
+    !gustTriggered &&
+    ((effectivePeakGustMph >= Math.max(12, gustThresholdMph * 0.8)) ||
+      estPeak.estPeakGustMph >= 20.0);
+
+  const hasActiveStormAlert =
+    hasLiveData &&
+    (gustTriggered ||
+      lightningTriggered ||
+      squall.active ||
+      gusty.lowLevelShearWatchActive ||
+      phaseAnalysis.activePhase === PrecipitationPhase.FREEZING_RAIN);
+
+  const level = hasLiveData
+    ? resolveStormConditionLevel({
+        gustTriggered,
+        lightningTriggered,
+        pressureFallWatchActive,
+        phaseAnalysis,
+        liveRainRateInHr: summary.liveRainRateInHr,
+        isHapticPrecipOnsetActive: summary.isHapticPrecipOnsetActive,
+        frontalRegime: frontal.regime,
+        squallLineActive: squall.active,
+        lowLevelShearWatchActive: gusty.lowLevelShearWatchActive,
+        heavyRainWatchActive: summary.heavyRainWatchActive,
+        elevatedWindWatchActive,
+        gustyConditionsActive: gusty.active,
+        approachingSystemActive: approaching.active,
+      })
+    : StormConditionLevel.QUIET;
+
+  const synopticRegime = hasLiveData
+    ? resolveSynopticPressureRegime({
+        pressureInHg: telemetry.pressureInHg,
+        pressureDelta3HrInHg: summary.pressureDelta3HrInHg,
+        hasActiveStormAlert,
+        approachingSystemActive: approaching.active,
+      })
+    : { regime: SynopticPressureRegime.NEUTRAL, label: null };
+
+  // Build compact co-active surface hazard & fog pills so ground and atmospheric hazards are always visible simultaneously
+  const coActivePills: CoActivePill[] = [];
+  const coActiveSubtextParts: string[] = [];
+
+  if (hasLiveData) {
+    if (phaseAnalysis.surfaceHazard === SurfaceHazardRisk.BLACK_ICE) {
+      coActivePills.push({
+        id: 'black-ice',
+        label: '🧊 Black Ice Risk',
+        toneClass:
+          'bg-rose-500/15 text-rose-800 dark:text-rose-200 border-rose-500/45',
+      });
+      coActiveSubtextParts.push('🧊 Black Ice Risk');
+    } else if (phaseAnalysis.surfaceHazard === SurfaceHazardRisk.FROST) {
+      coActivePills.push({
+        id: 'frost',
+        label: '❄️ Frost Advisory',
+        toneClass:
+          'bg-sky-500/15 text-sky-800 dark:text-sky-200 border-sky-500/45',
+      });
+      coActiveSubtextParts.push('❄️ Frost Advisory');
+    }
+
+    if (phaseAnalysis.valleyColdPoolStage !== ValleyColdPoolStage.INACTIVE) {
+      const isStage2 =
+        phaseAnalysis.valleyColdPoolStage === ValleyColdPoolStage.STAGE_2_SATURATION;
+      coActivePills.push({
+        id: 'valley-cold-pool',
+        label: isStage2 ? 'Valley Cold Pool • Fog/Frost' : 'Valley Cold Pool',
+        toneClass: isStage2
+          ? 'bg-amber-500/15 text-amber-800 dark:text-amber-200 border-amber-500/45'
+          : 'bg-sky-500/15 text-sky-800 dark:text-sky-200 border-sky-500/45',
+      });
+      coActiveSubtextParts.push(
+        isStage2
+          ? `Valley Cold Pool • Fog / Frost Risk (Δz ${Math.round(phaseAnalysis.basinReliefFt)} ft)`
+          : `Valley Cold Pool (Δz ${Math.round(phaseAnalysis.basinReliefFt)} ft)`
+      );
+    }
+
+    if (phaseAnalysis.isActiveFog) {
+      coActivePills.push({
+        id: 'active-fog',
+        label: '🌫️ Active Fog',
+        toneClass:
+          'bg-indigo-500/15 text-indigo-800 dark:text-indigo-200 border-indigo-500/45',
+      });
+      coActiveSubtextParts.push(
+        `🌫️ Active Fog (Spread ${phaseAnalysis.dewPointSpreadF.toFixed(1)}°F)`
+      );
+    }
+  }
+
+  // Strict Priority Hierarchy:
+  // 1. Severe Alerts: Active Storm Alert -> Squall Line / Gust Front -> Low-Level Shear Watch
+  // 2. Watches & Incoming Systems: Heavy Rain Watch -> Elevated Wind / Gust Watch -> Gusty Conditions Watch -> Approaching System -> Frontal Passage / Active Rain
+  // 3. Advisories: Active Fog Advisory
+  // 4. All Clear live summary (with Synoptic Pressure Regime)
   let headline = !isConfigured
     ? 'Awaiting Station Connection'
     : !hasLiveData
     ? 'Connecting to Station…'
-    : frontal.regime === FrontalRegime.QUIET_FRONTAL_SHIFT
-    ? 'Quiet Frontal Shift Detected'
     : 'All Clear · Quiet Weather';
-  let detail = !isConfigured
-    ? 'Connect your WeatherFlow Tempest station in Settings to begin live storm & gust monitoring.'
+
+  let primaryDetail = !isConfigured
+    ? 'Connect your WeatherFlow Tempest station in Settings to begin live storm, frontal, and gust monitoring.'
     : !hasLiveData
     ? 'Fetching live WeatherFlow observations and 24h barometric history…'
-    : frontal.regime === FrontalRegime.QUIET_FRONTAL_SHIFT
-    ? frontal.summary
-    : `${skyCover.label} · ${telemetry.pressureInHg.toFixed(2)} inHg (${telemetry.pressureTrend}) · ${phaseAnalysis.rationale}`;
+    : `${skyCover.label} · ${telemetry.airTempF.toFixed(1)}°F · ${telemetry.pressureInHg.toFixed(2)} inHg (${telemetry.pressureTrend}) · ${phaseAnalysis.boundaryLayerLabel}`;
 
   if (hasLiveData && level === StormConditionLevel.WARNING) {
     const reasons: string[] = [];
     if (lightningTriggered && summary.closestStrikeMi != null) {
-      reasons.push(`Lightning ${summary.closestStrikeMi.toFixed(1)} mi (≤ ${lightningThresholdMi} mi)`);
+      reasons.push(
+        `Lightning ${summary.closestStrikeMi.toFixed(1)} mi (≤ ${lightningThresholdMi} mi)`
+      );
     }
     if (gustTriggered) {
       reasons.push(
-        `Peak Gust ${formatWindValue(effectivePeakGustMph, unit)} ${windUnitLabel(unit)} (≥ ${formatWindValue(gustThresholdMph, unit)} ${windUnitLabel(unit)})`
+        `Peak Gust ${formatWindValue(effectivePeakGustMph, unit)} ${uLabel} (≥ ${formatWindValue(gustThresholdMph, unit)} ${uLabel})`
       );
     }
-    if (phaseAnalysis.surfaceHazard === SurfaceHazardRisk.BLACK_ICE) {
-      reasons.push('Black Ice / Freezing Surface Hazard');
+    if (phaseAnalysis.activePhase === PrecipitationPhase.FREEZING_RAIN) {
+      reasons.push(
+        `Freezing Rain / Glaze (${telemetry.airTempF.toFixed(1)}°F, Tw ${telemetry.wetBulbTempF.toFixed(1)}°F)`
+      );
     }
-    headline = 'Active Weather Warning';
-    detail = reasons.join(' · ') || phaseAnalysis.rationale;
+    if (squall.active) {
+      reasons.push(squall.summary);
+    }
+    if (gusty.lowLevelShearWatchActive) {
+      reasons.push(gusty.summary);
+    }
+
+    if (
+      lightningTriggered ||
+      gustTriggered ||
+      phaseAnalysis.activePhase === PrecipitationPhase.FREEZING_RAIN
+    ) {
+      headline = 'Active Storm Alert';
+    } else if (squall.active) {
+      headline = 'Squall Line / Gust Front';
+    } else {
+      headline = 'Low-Level Shear Watch';
+    }
+    primaryDetail = reasons.join(' • ') || phaseAnalysis.rationale;
   } else if (hasLiveData && level === StormConditionLevel.WATCH) {
     const reasons: string[] = [];
-    if (frontal.regime === FrontalRegime.ACTIVE_STORM_FRONT) {
+
+    if (summary.heavyRainWatchActive) {
       reasons.push(
-        `Active Storm Front (${frontal.fromCardinal}→${frontal.toCardinal}, ΔTd ${frontal.dewPointDeltaF.toFixed(1)}°F)`
+        `Heavy Rain ${summary.liveRainRateInHr.toFixed(2)} in/hr (Cal ${calibratedEventRain.toFixed(2)} in)`
       );
-    }
-    if (pressureFallWatchActive) {
-      reasons.push(`Pressure Falling ${summary.pressureDelta3HrInHg.toFixed(2)} inHg / 3h`);
-    }
-    if (summary.liveRainRateInHr >= 0.01 || summary.isHapticPrecipOnsetActive) {
+    } else if (summary.liveRainRateInHr >= 0.01 || summary.isHapticPrecipOnsetActive) {
       reasons.push(
         `${phaseAnalysis.label} Active (${summary.liveRainRateInHr.toFixed(2)} in/hr · Cal ${calibratedEventRain.toFixed(2)} in)`
       );
     }
-    if (phaseAnalysis.surfaceHazard === SurfaceHazardRisk.FROST) {
+
+    if (elevatedWindWatchActive) {
       reasons.push(
-        phaseAnalysis.valleyColdPoolStage !== ValleyColdPoolStage.INACTIVE
-          ? `Valley Cold Pool • Fog / Frost Risk (Δz ${Math.round(phaseAnalysis.basinReliefFt)} ft)`
-          : 'Radiational Frost Advisory'
+        `Elevated Wind Peak ${formatWindValue(effectivePeakGustMph, unit)} ${uLabel} (10m Est ${formatWindValue(estPeak.estPeakGustMph, unit)} ${uLabel})`
       );
-    } else if (phaseAnalysis.valleyColdPoolStage === ValleyColdPoolStage.STAGE_2_SATURATION) {
-      reasons.push(
-        `Valley Cold Pool • Fog / Frost Risk (Spread ${phaseAnalysis.dewPointSpreadF.toFixed(1)}°F)`
-      );
-    } else if (phaseAnalysis.fogRisk) {
-      reasons.push(`Ground Fog Advisory (Spread ${phaseAnalysis.dewPointSpreadF.toFixed(1)}°F)`);
     }
-    headline =
-      frontal.regime === FrontalRegime.ACTIVE_STORM_FRONT
-        ? 'Active Storm Front Watch'
-        : phaseAnalysis.valleyColdPoolStage === ValleyColdPoolStage.STAGE_2_SATURATION
-        ? 'Valley Cold Pool • Fog / Frost Watch'
-        : 'Weather Watch Active';
-    detail = reasons.join(' · ') || phaseAnalysis.rationale;
+
+    if (gusty.active) {
+      reasons.push(
+        `Gust Factor ${gusty.gustFactor.toFixed(1)}x (Peak ${formatWindValue(gusty.rawPeakGustMph, unit)} ${uLabel} raw / ${formatWindValue(gusty.est10mPeakGustMph, unit)} ${uLabel} 10m)`
+      );
+    }
+
+    if (approaching.active) {
+      reasons.push(
+        `Barometer ${summary.pressureDelta3HrInHg.toFixed(2)} inHg/3h (${summary.pressureDelta1HrInHg.toFixed(2)} inHg/1h${approaching.triggerReason ? ` · ${approaching.triggerReason}` : ''})`
+      );
+    } else if (pressureFallWatchActive) {
+      reasons.push(`Barometric Fall ${summary.pressureDelta3HrInHg.toFixed(2)} inHg/3h`);
+    }
+
+    if (isFrontalPassageRegime(frontal.regime)) {
+      reasons.push(
+        `${frontal.label} (${frontal.fromCardinal}→${frontal.toCardinal}, ΔTd ${frontal.dewPointDeltaF >= 0 ? '+' : ''}${frontal.dewPointDeltaF.toFixed(1)}°F)`
+      );
+    }
+
+    // Select highest-priority Watch headline
+    if (summary.heavyRainWatchActive) {
+      headline = 'Heavy Rain Watch';
+    } else if (elevatedWindWatchActive) {
+      headline = 'Elevated Wind / Gust Watch';
+    } else if (gusty.active) {
+      headline = 'Gusty Conditions Watch';
+    } else if (approaching.active) {
+      headline = 'Approaching System';
+    } else if (isFrontalPassageRegime(frontal.regime)) {
+      headline = frontal.label;
+    } else if (pressureFallWatchActive) {
+      headline = 'Approaching System';
+    } else {
+      headline = `${phaseAnalysis.label} Active`;
+    }
+
+    primaryDetail = reasons.join(' • ') || phaseAnalysis.rationale;
+  } else if (hasLiveData && level === StormConditionLevel.ADVISORY) {
+    headline = 'Active Fog Advisory';
+    primaryDetail = `Low visibility / radiation fog risk (Spread ${phaseAnalysis.dewPointSpreadF.toFixed(1)}°F · ${phaseAnalysis.cloudBaseStatus} · ${telemetry.pressureInHg.toFixed(2)} inHg)`;
+  } else if (hasLiveData) {
+    // All Clear live summary + Synoptic Pressure Regime
+    const synopticTag =
+      synopticRegime.regime === SynopticPressureRegime.HIGH_PRESSURE_RIDGE
+        ? ` • High-Pressure Ridge (${telemetry.pressureInHg.toFixed(2)} inHg)`
+        : synopticRegime.regime === SynopticPressureRegime.BROAD_LOW_TROUGH
+        ? ` • Broad Low / Trough (${telemetry.pressureInHg.toFixed(2)} inHg)`
+        : '';
+    primaryDetail = `${skyCover.label} · ${telemetry.airTempF.toFixed(1)}°F · ${telemetry.pressureInHg.toFixed(2)} inHg (${telemetry.pressureTrend}) · ${phaseAnalysis.boundaryLayerLabel}${synopticTag}`;
   }
+
+  // Append co-active surface hazards & fog directly into the marquee subtext when not already stated
+  const appendedExtras = coActiveSubtextParts.filter(
+    (part) => !primaryDetail.toLowerCase().includes(part.slice(0, 14).toLowerCase())
+  );
+  const fullMarqueeText =
+    appendedExtras.length > 0
+      ? `${primaryDetail} • ${appendedExtras.join(' • ')}`
+      : primaryDetail;
+
+  // Consistent reading velocity (~4.5 chars/sec) with comfortable bounds
+  const marqueeDurationSec = Math.max(16, Math.min(46, Math.round(fullMarqueeText.length * 0.22)));
 
   const toneClasses =
     level === StormConditionLevel.WARNING
-      ? 'bg-rose-500/10 dark:bg-rose-950/35 border-rose-500/40 text-rose-900 dark:text-rose-100'
+      ? 'bg-rose-500/12 dark:bg-rose-950/60 border-rose-500/45 text-rose-950 dark:text-rose-100'
       : level === StormConditionLevel.WATCH
-      ? 'bg-amber-500/10 dark:bg-amber-950/35 border-amber-500/40 text-amber-950 dark:text-amber-100'
-      : 'bg-emerald-500/8 dark:bg-emerald-950/30 border-emerald-500/35 text-emerald-950 dark:text-emerald-100';
+      ? 'bg-amber-500/12 dark:bg-amber-950/55 border-amber-500/45 text-amber-950 dark:text-amber-100'
+      : level === StormConditionLevel.ADVISORY
+      ? 'bg-indigo-500/12 dark:bg-indigo-950/55 border-indigo-500/45 text-indigo-950 dark:text-indigo-100'
+      : 'bg-emerald-500/10 dark:bg-emerald-950/45 border-emerald-500/35 text-emerald-950 dark:text-emerald-100';
 
   const iconColor =
     level === StormConditionLevel.WARNING
       ? 'text-rose-600 dark:text-rose-400'
       : level === StormConditionLevel.WATCH
       ? 'text-amber-600 dark:text-amber-400'
+      : level === StormConditionLevel.ADVISORY
+      ? 'text-indigo-600 dark:text-indigo-400'
       : 'text-emerald-600 dark:text-emerald-400';
 
   const Icon =
@@ -169,10 +351,20 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
         ? CloudLightning
         : ShieldAlert
       : level === StormConditionLevel.WATCH
-      ? summary.liveRainRateInHr >= 0.01
+      ? summary.liveRainRateInHr >= 0.01 || summary.heavyRainWatchActive
         ? CloudRain
         : AlertTriangle
+      : level === StormConditionLevel.ADVISORY
+      ? CloudFog
       : CheckCircle2;
+
+  const wrapperClasses = pinned
+    ? `w-full border-b transition-colors ${toneClasses} ${
+        onOpenStormCenter ? 'cursor-pointer hover:brightness-105' : ''
+      }`
+    : `w-full rounded-2xl border px-4 py-3 transition-colors ${toneClasses} ${
+        onOpenStormCenter ? 'cursor-pointer hover:brightness-105' : ''
+      }`;
 
   return (
     <div
@@ -182,57 +374,76 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
       onKeyDown={
         onOpenStormCenter
           ? (e) => {
-              if (e.key === 'Enter' || e.key === ' ') onOpenStormCenter();
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onOpenStormCenter();
+              }
             }
           : undefined
       }
-      className={`w-full rounded-2xl border px-4 py-3.5 transition-colors ${toneClasses} ${
-        onOpenStormCenter ? 'cursor-pointer hover:brightness-105' : ''
-      }`}
+      className={wrapperClasses}
+      aria-label="Live weather status and alert banner"
     >
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div className="flex items-start gap-3 min-w-0">
-          <Icon className={`w-5 h-5 mt-0.5 shrink-0 ${iconColor}`} />
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="text-sm font-semibold tracking-tight">{headline}</span>
-              {isConfigured && (
-                <span className="text-xs font-mono-tabular opacity-80">
-                  · {summary.interval} window
-                </span>
-              )}
-              {isConfigured && telemetry.isVerifiedLive && phaseAnalysis.valleyColdPoolBadgeLabel && (
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold border whitespace-nowrap ${
-                    phaseAnalysis.valleyColdPoolStage === ValleyColdPoolStage.STAGE_2_SATURATION
-                      ? 'bg-amber-500/15 text-amber-800 dark:text-amber-200 border-amber-500/40'
-                      : 'bg-sky-500/15 text-sky-800 dark:text-sky-200 border-sky-500/40'
-                  }`}
-                >
-                  {phaseAnalysis.valleyColdPoolBadgeLabel}
-                </span>
-              )}
-            </div>
-            <p className="text-xs opacity-85 mt-0.5 leading-relaxed">{detail}</p>
-          </div>
-        </div>
-
-        {hasLiveData && (
-          <div className="flex items-center gap-4 text-xs font-mono-tabular shrink-0 pl-8 sm:pl-0">
-            <div className="flex items-center gap-1.5">
-              <Wind className="w-3.5 h-3.5 opacity-70" />
-              <span>
-                Peak {formatWindValue(effectivePeakGustMph, unit)} {windUnitLabel(unit)}{' '}
-                {degreesToCardinal(effectivePeakDirectionDeg)}
-              </span>
-            </div>
-            {estPeak.effectiveMultiplier > 1.02 && (
-              <span className="hidden md:inline opacity-75">
-                10m Est {formatWindValue(estPeak.estPeakGustMph, unit)} {windUnitLabel(unit)}
+      <div className={pinned ? 'max-w-[1100px] mx-auto px-4 py-2' : ''}>
+        {/* Top Row: Icon + Headline + Co-Active Status Pills + Peak Wind */}
+        <div className="flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+            <Icon className={`w-4 h-4 shrink-0 ${iconColor}`} />
+            <span className="text-xs sm:text-sm font-semibold tracking-tight whitespace-nowrap">
+              {headline}
+            </span>
+            {isConfigured && (
+              <span className="hidden sm:inline text-[11px] font-mono-tabular opacity-75 whitespace-nowrap">
+                · {summary.interval}
               </span>
             )}
+            {hasLiveData &&
+              level === StormConditionLevel.QUIET &&
+              synopticRegime.label && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap bg-emerald-500/12 text-emerald-800 dark:text-emerald-200 border-emerald-500/35">
+                  {synopticRegime.label}
+                </span>
+              )}
+            {coActivePills.map((pill) => (
+              <span
+                key={pill.id}
+                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap ${pill.toneClass}`}
+              >
+                {pill.label}
+              </span>
+            ))}
           </div>
-        )}
+
+          {hasLiveData && (
+            <div className="flex items-center gap-3 text-[11px] font-mono-tabular shrink-0">
+              <div className="flex items-center gap-1">
+                <Wind className="w-3.5 h-3.5 opacity-75 shrink-0" />
+                <span className="whitespace-nowrap">
+                  Peak {formatWindValue(effectivePeakGustMph, unit)} {uLabel}{' '}
+                  {degreesToCardinal(effectivePeakDirectionDeg)}
+                </span>
+              </div>
+              {estPeak.effectiveMultiplier > 1.02 && (
+                <span className="hidden md:inline opacity-80 whitespace-nowrap">
+                  10m {formatWindValue(estPeak.estPeakGustMph, unit)} {uLabel}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Continuous Horizontal Marquee Subtext Row with trailing " • " spacer */}
+        <div className="mt-1 tempest-marquee-viewport">
+          <div
+            className="tempest-marquee-track text-[11.5px] opacity-90 leading-snug"
+            style={{ '--marquee-duration': `${marqueeDurationSec}s` } as React.CSSProperties}
+          >
+            <span className="whitespace-nowrap pr-4">{fullMarqueeText} &nbsp;•&nbsp;</span>
+            <span className="whitespace-nowrap pr-4" aria-hidden="true">
+              {fullMarqueeText} &nbsp;•&nbsp;
+            </span>
+          </div>
+        </div>
       </div>
     </div>
   );

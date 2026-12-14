@@ -16,9 +16,9 @@ import {
   CoolingRegime,
   DistributionBin,
   FeelsLikeMode,
-  FrontalRegime,
   HistoryPoint,
   LiveWindTick,
+  PrecipitationPhase,
   RollingWindWindow,
   STATION_UNCONFIGURED_PLACEHOLDER,
   StormTelemetrySummary,
@@ -44,7 +44,9 @@ import {
   classifyPrecipitationPhase,
   computeTaperedValleyFeelsLikeOffsetF,
   estimateSkyCover,
+  isFrontalPassageRegime,
   resolveBatteryHealthStatus,
+  resolveSynopticPressureRegime,
   surfaceHazardCompactLabel,
 } from '../engine/meteorology';
 import {
@@ -60,7 +62,6 @@ import {
   StreamStatusInline,
   UnitPillToggle,
 } from './SegmentedControls';
-import { StormConditionStatusBanner } from './StormConditionStatusBanner';
 import { WindRoseCard } from './WindRoseCard';
 import {
   DashboardCalibratedRainCard,
@@ -164,6 +165,45 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       ? stormSummary.rainAccum12HrIn
       : telemetry.rainTodayIn;
 
+  const activeWindDirDeg =
+    liveTick.lastUpdatedMs > 0 ? liveTick.directionDeg : telemetry.windDirectionDeg;
+
+  const estOpenSustainedMph = useMemo(
+    () =>
+      estimateOpenTerrainWind(
+        telemetry.windAvg1mMph,
+        telemetry.windGustMph,
+        activeWindDirDeg,
+        openTerrainTrim,
+        siteCalibration,
+        true
+      ).estSustainedMph,
+    [telemetry.windAvg1mMph, telemetry.windGustMph, activeWindDirDeg, openTerrainTrim, siteCalibration]
+  );
+
+  const resolvedElevationMeters =
+    stationConnection.elevationMeters ?? siteCalibration.stationElevationMeters ?? null;
+
+  const skyCover = useMemo(
+    () =>
+      estimateSkyCover({
+        solarRadiationWm2: telemetry.solarRadiationWm2,
+        timestampMs: telemetry.lastUpdatedMs || Date.now(),
+        latitudeDeg: stationConnection.latitudeDeg,
+        longitudeDeg: stationConnection.longitudeDeg,
+        timezoneId: stationConnection.timezoneId,
+        elevationMeters: resolvedElevationMeters,
+      }),
+    [
+      telemetry.solarRadiationWm2,
+      telemetry.lastUpdatedMs,
+      stationConnection.latitudeDeg,
+      stationConnection.longitudeDeg,
+      stationConnection.timezoneId,
+      resolvedElevationMeters,
+    ]
+  );
+
   const phaseAnalysis = useMemo(
     () =>
       classifyPrecipitationPhase({
@@ -173,40 +213,33 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         deltaTF: telemetry.deltaTF,
         rainRateInHr: stormSummary.liveRainRateInHr,
         dewPointDelta1HrF: stormSummary.dewPointDelta1HrF,
+        dewPointDelta3HrF: stormSummary.dewPointDelta3HrF,
         tempDeltaF: stormSummary.tempDeltaF,
+        tempDelta3HrF: stormSummary.tempDelta3HrF,
         windowLabel: stormSummary.interval,
         solarRadiationWm2: telemetry.solarRadiationWm2,
         rainAccum12HrIn: dashboardRain12HrIn,
         rawAvgWindMph: telemetry.windAvg1mMph,
+        est10mAvgWindMph: estOpenSustainedMph,
         isHapticPrecipOnsetActive: stormSummary.isHapticPrecipOnsetActive,
         isDewPointSpreadNarrowing: stormSummary.isDewPointSpreadNarrowing,
         isValleyColdPool: stormSummary.isValleyColdPool,
         isColdAirAdvection: stormSummary.isColdAirAdvection,
         frontalBoundary: stormSummary.frontalBoundary,
-        windDirectionDeg: liveTick.lastUpdatedMs > 0 ? liveTick.directionDeg : telemetry.windDirectionDeg,
+        windDirectionDeg: activeWindDirDeg,
         pressureDelta3HrInHg: stormSummary.pressureDelta3HrInHg,
+        pressureDelta1HrInHg: stormSummary.pressureDelta1HrInHg,
+        skyCover,
         siteCalibration,
       }),
-    [telemetry, liveTick.lastUpdatedMs, liveTick.directionDeg, stormSummary, dashboardRain12HrIn, siteCalibration]
-  );
-
-  const skyCover = useMemo(
-    () =>
-      estimateSkyCover({
-        solarRadiationWm2: telemetry.solarRadiationWm2,
-        cloudBaseStatus: phaseAnalysis.cloudBaseStatus,
-        timestampMs: telemetry.lastUpdatedMs || Date.now(),
-        latitudeDeg: stationConnection.latitudeDeg,
-        longitudeDeg: stationConnection.longitudeDeg,
-        timezoneId: stationConnection.timezoneId,
-      }),
     [
-      telemetry.solarRadiationWm2,
-      phaseAnalysis.cloudBaseStatus,
-      telemetry.lastUpdatedMs,
-      stationConnection.latitudeDeg,
-      stationConnection.longitudeDeg,
-      stationConnection.timezoneId,
+      telemetry,
+      activeWindDirDeg,
+      estOpenSustainedMph,
+      skyCover,
+      stormSummary,
+      dashboardRain12HrIn,
+      siteCalibration,
     ]
   );
 
@@ -243,22 +276,6 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       return { ...s, sustainedMph: sust, gustMph: gust, lullMph: lull };
     });
   }, [recentSamples, isCompass10mMode, openTerrainTrim, siteCalibration]);
-
-  // Right column sensor derivations (using live 3s rapid direction for instant 10m sector shifts)
-  const activeWindDirDeg =
-    liveTick.lastUpdatedMs > 0 ? liveTick.directionDeg : telemetry.windDirectionDeg;
-  const estOpenSustainedMph = useMemo(
-    () =>
-      estimateOpenTerrainWind(
-        telemetry.windAvg1mMph,
-        telemetry.windGustMph,
-        activeWindDirDeg,
-        openTerrainTrim,
-        siteCalibration,
-        true
-      ).estSustainedMph,
-    [telemetry.windAvg1mMph, telemetry.windGustMph, activeWindDirDeg, openTerrainTrim, siteCalibration]
-  );
 
   const isValleyColdPoolActive =
     phaseAnalysis.valleyColdPoolStage !== ValleyColdPoolStage.INACTIVE;
@@ -319,7 +336,6 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   );
 
   const effectivePeakGustMph = stormSummary.committedPeakGustMph;
-  const effectivePeakDirDeg = stormSummary.peakGustDirectionDeg;
   const gustTriggered =
     alertsEnabled && stormSummary.windPoints.length > 0 && effectivePeakGustMph >= gustThresholdMph;
   const lightningTriggered =
@@ -328,8 +344,29 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     stormSummary.closestStrikeMi != null &&
     stormSummary.closestStrikeMi <= lightningAlertDistanceMi;
 
-  const eventRainTotalIn =
-    stormSummary.rainAccumIn > 0 ? stormSummary.rainAccumIn : telemetry.rainTodayIn;
+  const hasActiveStormAlert =
+    isLiveData &&
+    (gustTriggered ||
+      lightningTriggered ||
+      stormSummary.squallLine.active ||
+      stormSummary.gustyConditions.lowLevelShearWatchActive ||
+      phaseAnalysis.activePhase === PrecipitationPhase.FREEZING_RAIN);
+
+  const synopticPressure = useMemo(
+    () =>
+      resolveSynopticPressureRegime({
+        pressureInHg: telemetry.pressureInHg,
+        pressureDelta3HrInHg: stormSummary.pressureDelta3HrInHg,
+        hasActiveStormAlert,
+        approachingSystemActive: stormSummary.approachingSystem.active,
+      }),
+    [
+      telemetry.pressureInHg,
+      stormSummary.pressureDelta3HrInHg,
+      hasActiveStormAlert,
+      stormSummary.approachingSystem.active,
+    ]
+  );
 
   const thermalAccent =
     thermalIndex.mode === ThermalComfortMode.WIND_CHILL || thermalIndex.indexTempF < 40
@@ -349,17 +386,18 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   const coldRegimeLabel =
     phaseAnalysis.coolingRegime === CoolingRegime.SATURATED_EVAPORATIVE
       ? 'Saturated / Evap. Cooling'
-      : stormSummary.frontalBoundary.regime === FrontalRegime.ACTIVE_STORM_FRONT
-      ? 'Active Storm Front'
-      : stormSummary.frontalBoundary.regime === FrontalRegime.QUIET_FRONTAL_SHIFT
-      ? 'Quiet Frontal Shift'
+      : isFrontalPassageRegime(stormSummary.frontalBoundary.regime)
+      ? stormSummary.frontalBoundary.label
       : isValleyColdPoolActive
       ? null
       : stormSummary.isColdAirAdvection
       ? 'Cold Air Advection'
-      : phaseAnalysis.fogRisk
-      ? 'Ground Fog Risk'
+      : phaseAnalysis.isActiveFog
+      ? 'Active Fog'
       : null;
+
+  void isPressureFallWatchActive;
+  void onOpenStormCenter;
 
   const uLabel = windUnitLabel(windUnit);
 
@@ -436,28 +474,6 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           </button>
         </div>
       )}
-
-      {/* Always-On Synced Storm Condition Status Banner */}
-      <StormConditionStatusBanner
-        summary={stormSummary}
-        phaseAnalysis={phaseAnalysis}
-        rainEventTotalIn={eventRainTotalIn}
-        effectivePeakGustMph={effectivePeakGustMph}
-        effectivePeakDirectionDeg={effectivePeakDirDeg}
-        openTerrainTrim={openTerrainTrim}
-        rainCalibrationTrim={rainCalibrationTrim}
-        gustTriggered={gustTriggered}
-        lightningTriggered={lightningTriggered}
-        gustThresholdMph={gustThresholdMph}
-        lightningThresholdMi={lightningAlertDistanceMi}
-        unit={windUnit}
-        pressureFallWatchActive={isPressureFallWatchActive}
-        telemetry={telemetry}
-        skyCover={skyCover}
-        siteCalibration={siteCalibration}
-        isConfigured={isConfigured}
-        onOpenStormCenter={onOpenStormCenter}
-      />
 
       {/* Responsive 2-Column Main Telemetry Grid (1.15fr / 0.85fr matching Android DashboardScreen.kt) */}
       <div className="grid grid-cols-1 lg:grid-cols-[1.15fr_0.85fr] gap-4 items-start">
@@ -732,7 +748,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
               value={isLiveData ? `${telemetry.pressureInHg.toFixed(2)} inHg` : '--'}
               subtitle={
                 isLiveData
-                  ? `${telemetry.pressureTrend.charAt(0).toUpperCase() + telemetry.pressureTrend.slice(1)} · ${airDensityKgM3.toFixed(2)} kg/m³`
+                  ? `${synopticPressure.label ?? (telemetry.pressureTrend.charAt(0).toUpperCase() + telemetry.pressureTrend.slice(1))} · ${airDensityKgM3.toFixed(2)} kg/m³`
                   : 'Raw hardware (inHg)'
               }
             />

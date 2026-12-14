@@ -29,9 +29,12 @@ import {
   calculateDewPointF,
   calculateThermalComfortIndex,
   calculateWetBulbTempF,
+  classifyPrecipitationPhase,
   computeTaperedValleyFeelsLikeOffsetF,
   computeWindDistribution,
+  estimateSkyCover,
   evaluateValleyColdPoolStage,
+  isFrontalPassageRegime,
 } from './engine/meteorology';
 import { beaufortDescriptionForMph, formatWindValue, windUnitLabel } from './engine/units';
 import {
@@ -48,6 +51,7 @@ import {
   requestBrowserNotificationPermission,
   sendBrowserNotification,
 } from './services/notifications';
+import { StormConditionStatusBanner } from './components/StormConditionStatusBanner';
 import { DashboardScreen } from './components/DashboardScreen';
 import { HistoryScreen } from './components/HistoryScreen';
 import { StormCenterScreen } from './components/StormCenterScreen';
@@ -804,13 +808,197 @@ export default function App() {
         allObservations24h: observations24h,
         interval: stormInterval,
         siteCalibration: preferences.siteCalibration,
+        openTerrainTrim: preferences.openTerrainTrim,
+        latitudeDeg: preferences.stationConnection.latitudeDeg,
+        longitudeDeg: preferences.stationConnection.longitudeDeg,
+        elevationMeters,
+        timezoneId: preferences.stationConnection.timezoneId,
         recentStrikes,
         lastPrecipOnsetMs,
       }),
-    [observations24h, stormInterval, preferences.siteCalibration, recentStrikes, lastPrecipOnsetMs]
+    [
+      observations24h,
+      stormInterval,
+      preferences.siteCalibration,
+      preferences.openTerrainTrim,
+      preferences.stationConnection.latitudeDeg,
+      preferences.stationConnection.longitudeDeg,
+      preferences.stationConnection.timezoneId,
+      elevationMeters,
+      recentStrikes,
+      lastPrecipOnsetMs,
+    ]
   );
 
-  const isPressureFallWatchActive = stormSummary.pressureDelta3HrInHg <= -0.06;
+  const isPressureFallWatchActive =
+    stormSummary.approachingSystem.active || stormSummary.pressureDelta3HrInHg <= -0.06;
+
+  // Shared live Sky Cover & Precipitation Phase for the pinned top status/alert banner
+  const pinnedSkyCover = useMemo(
+    () =>
+      estimateSkyCover({
+        solarRadiationWm2: telemetry.solarRadiationWm2,
+        timestampMs: telemetry.lastUpdatedMs || Date.now(),
+        latitudeDeg: preferences.stationConnection.latitudeDeg,
+        longitudeDeg: preferences.stationConnection.longitudeDeg,
+        timezoneId: preferences.stationConnection.timezoneId,
+        elevationMeters,
+      }),
+    [
+      telemetry.solarRadiationWm2,
+      telemetry.lastUpdatedMs,
+      preferences.stationConnection.latitudeDeg,
+      preferences.stationConnection.longitudeDeg,
+      preferences.stationConnection.timezoneId,
+      elevationMeters,
+    ]
+  );
+
+  const pinnedEst10mAvgMph = useMemo(
+    () =>
+      estimateOpenTerrainWind(
+        telemetry.windAvg1mMph,
+        telemetry.windGustMph,
+        liveTick.lastUpdatedMs > 0 ? liveTick.directionDeg : telemetry.windDirectionDeg,
+        preferences.openTerrainTrim,
+        preferences.siteCalibration,
+        true
+      ).estSustainedMph,
+    [
+      telemetry.windAvg1mMph,
+      telemetry.windGustMph,
+      telemetry.windDirectionDeg,
+      liveTick.lastUpdatedMs,
+      liveTick.directionDeg,
+      preferences.openTerrainTrim,
+      preferences.siteCalibration,
+    ]
+  );
+
+  const pinnedRain12HrIn =
+    stormSummary.rainAccum12HrIn > 0 || stormSummary.windPoints.length > 0
+      ? stormSummary.rainAccum12HrIn
+      : telemetry.rainTodayIn;
+
+  const pinnedPhaseAnalysis = useMemo(
+    () =>
+      classifyPrecipitationPhase({
+        airTempF: telemetry.airTempF,
+        wetBulbTempF: telemetry.wetBulbTempF,
+        dewPointF: telemetry.dewPointF,
+        deltaTF: telemetry.deltaTF,
+        rainRateInHr: stormSummary.liveRainRateInHr,
+        dewPointDelta1HrF: stormSummary.dewPointDelta1HrF,
+        dewPointDelta3HrF: stormSummary.dewPointDelta3HrF,
+        tempDeltaF: stormSummary.tempDeltaF,
+        tempDelta3HrF: stormSummary.tempDelta3HrF,
+        windowLabel: stormSummary.interval,
+        solarRadiationWm2: telemetry.solarRadiationWm2,
+        rainAccum12HrIn: pinnedRain12HrIn,
+        rawAvgWindMph: telemetry.windAvg1mMph,
+        est10mAvgWindMph: pinnedEst10mAvgMph,
+        isHapticPrecipOnsetActive: stormSummary.isHapticPrecipOnsetActive,
+        isDewPointSpreadNarrowing: stormSummary.isDewPointSpreadNarrowing,
+        isValleyColdPool: stormSummary.isValleyColdPool,
+        isColdAirAdvection: stormSummary.isColdAirAdvection,
+        frontalBoundary: stormSummary.frontalBoundary,
+        windDirectionDeg:
+          liveTick.lastUpdatedMs > 0 ? liveTick.directionDeg : telemetry.windDirectionDeg,
+        pressureDelta3HrInHg: stormSummary.pressureDelta3HrInHg,
+        pressureDelta1HrInHg: stormSummary.pressureDelta1HrInHg,
+        skyCover: pinnedSkyCover,
+        siteCalibration: preferences.siteCalibration,
+      }),
+    [
+      telemetry,
+      liveTick.lastUpdatedMs,
+      liveTick.directionDeg,
+      stormSummary,
+      pinnedRain12HrIn,
+      pinnedEst10mAvgMph,
+      pinnedSkyCover,
+      preferences.siteCalibration,
+    ]
+  );
+
+  const pinnedEffectivePeakGustMph = Math.max(
+    liveTick.gustMph,
+    stormSummary.committedPeakGustMph
+  );
+  const pinnedEffectivePeakDirDeg =
+    liveTick.gustMph >= stormSummary.committedPeakGustMph && liveTick.lastUpdatedMs > 0
+      ? liveTick.directionDeg
+      : stormSummary.peakGustDirectionDeg;
+  const pinnedGustTriggered =
+    preferences.alertsEnabled &&
+    (telemetry.isVerifiedLive || stormSummary.windPoints.length > 0) &&
+    pinnedEffectivePeakGustMph >= preferences.gustThresholdMph;
+  const pinnedLightningTriggered =
+    preferences.alertsEnabled &&
+    stormSummary.hasConfirmedLightning &&
+    stormSummary.closestStrikeMi != null &&
+    stormSummary.closestStrikeMi <= preferences.lightningAlertDistanceMi;
+
+  // Log Approaching System, Frontal Passages, Squall Line / Gust Front, and Gusty/Shear Watches
+  // to Recent Alert Events with a strict 60-minute deduplication cooldown.
+  useEffect(() => {
+    if (!isConfigured || !telemetry.isVerifiedLive || observations24h.length < 4) return;
+    const SIXTY_MIN_MS = 60 * 60_000;
+
+    if (stormSummary.squallLine.active) {
+      pushAlert(
+        'squall_line_gust_front',
+        'warning',
+        'Squall Line / Gust Front',
+        stormSummary.squallLine.summary,
+        SIXTY_MIN_MS
+      );
+    }
+    if (stormSummary.gustyConditions.lowLevelShearWatchActive) {
+      pushAlert(
+        'low_level_shear_watch',
+        'warning',
+        'Low-Level Shear Watch',
+        stormSummary.gustyConditions.summary,
+        SIXTY_MIN_MS
+      );
+    } else if (stormSummary.gustyConditions.active) {
+      pushAlert(
+        'gusty_conditions_watch',
+        'watch',
+        'Gusty Conditions Watch',
+        stormSummary.gustyConditions.summary,
+        SIXTY_MIN_MS
+      );
+    }
+    if (stormSummary.approachingSystem.active) {
+      pushAlert(
+        'approaching_system',
+        'watch',
+        'Approaching System',
+        stormSummary.approachingSystem.summary,
+        SIXTY_MIN_MS
+      );
+    }
+    if (isFrontalPassageRegime(stormSummary.frontalBoundary.regime)) {
+      pushAlert(
+        `frontal_${stormSummary.frontalBoundary.regime.toLowerCase()}`,
+        'watch',
+        stormSummary.frontalBoundary.label,
+        stormSummary.frontalBoundary.summary,
+        SIXTY_MIN_MS
+      );
+    }
+  }, [
+    isConfigured,
+    telemetry.isVerifiedLive,
+    observations24h.length,
+    stormSummary.squallLine,
+    stormSummary.gustyConditions,
+    stormSummary.approachingSystem,
+    stormSummary.frontalBoundary,
+    pushAlert,
+  ]);
 
   const dashboardRollingRosePoints = useMemo(() => {
     const hours = dashboardRoseWindow === RollingWindWindow.ONE_HOUR ? 1 : 3;
@@ -977,6 +1165,31 @@ export default function App() {
             );
           })}
         </nav>
+
+        {/* Pinned Viewport Top Alert Banner directly underneath Navigation Bar across Dashboard, Storm Center, History & Wind Alerts */}
+        {activeTab !== 'settings' && (
+          <StormConditionStatusBanner
+            pinned
+            summary={stormSummary}
+            phaseAnalysis={pinnedPhaseAnalysis}
+            rainEventTotalIn={stormSummary.rainAccumIn || telemetry.rainTodayIn}
+            effectivePeakGustMph={pinnedEffectivePeakGustMph}
+            effectivePeakDirectionDeg={pinnedEffectivePeakDirDeg}
+            openTerrainTrim={preferences.openTerrainTrim}
+            rainCalibrationTrim={preferences.rainCalibrationTrim}
+            gustTriggered={pinnedGustTriggered}
+            lightningTriggered={pinnedLightningTriggered}
+            gustThresholdMph={preferences.gustThresholdMph}
+            lightningThresholdMi={preferences.lightningAlertDistanceMi}
+            unit={preferences.windUnit}
+            pressureFallWatchActive={isPressureFallWatchActive}
+            telemetry={telemetry}
+            skyCover={pinnedSkyCover}
+            siteCalibration={preferences.siteCalibration}
+            isConfigured={isConfigured}
+            onOpenStormCenter={activeTab !== 'storm' ? () => setActiveTab('storm') : undefined}
+          />
+        )}
       </header>
 
       {/* Main Content Container */}

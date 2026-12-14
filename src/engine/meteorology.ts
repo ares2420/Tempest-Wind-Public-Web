@@ -1,28 +1,36 @@
 import {
+  ApproachingSystemAnalysis,
   BatteryHealthStatus,
+  BoundaryLayerState,
   CoolingRegime,
   DEFAULT_SITE_CALIBRATION,
   DistributionBin,
+  EMPTY_APPROACHING_SYSTEM,
   EMPTY_FRONTAL_BOUNDARY,
+  EMPTY_GUSTY_CONDITIONS,
+  EMPTY_SQUALL_LINE,
   FeelsLikeMode,
   FrontalBoundaryAnalysis,
   FrontalRegime,
+  GustyConditionsAnalysis,
   HistoryPoint,
   LightningStrikeEvent,
   PrecipitationPhase,
   PrecipitationPhaseAnalysis,
   SiteCalibrationConfig,
   SkyCoverEstimate,
+  SquallLineAnalysis,
   StormConditionLevel,
   StormInterval,
   StormObservation,
   StormTelemetrySummary,
   SurfaceHazardRisk,
+  SynopticPressureRegime,
   ThermalComfortIndex,
   ThermalComfortMode,
   ValleyColdPoolStage,
 } from './types';
-import { calibrateRainIncrementBase } from './calibration';
+import { calibrateRainIncrementBase, estimateOpenTerrainWind } from './calibration';
 import { celsiusToFahrenheit, clamp, degreesToCardinal, fahrenheitToCelsius } from './units';
 
 const METERS_TO_FEET = 3.28084;
@@ -346,44 +354,162 @@ export function surfaceHazardCompactLabel(hazard: SurfaceHazardRisk): string {
   }
 }
 
+export function boundaryLayerLabelForState(state: BoundaryLayerState): string {
+  switch (state) {
+    case BoundaryLayerState.SATURATED_FOG_LAYER:
+      return 'Saturated / Fog Layer';
+    case BoundaryLayerState.SURFACE_COLD_POOL_INVERSION:
+      return 'Surface Cold-Pool Inversion';
+    case BoundaryLayerState.CAPPED_STABLE_LAYER:
+      return 'Capped / Stable Layer';
+    case BoundaryLayerState.WELL_MIXED_BOUNDARY_LAYER:
+      return 'Well-Mixed Boundary Layer';
+  }
+}
+
+export function isFrontalPassageRegime(regime: FrontalRegime): boolean {
+  return regime !== FrontalRegime.NONE && regime !== FrontalRegime.APPROACHING_SYSTEM;
+}
+
+export interface SynopticPressureRegimeResult {
+  regime: SynopticPressureRegime;
+  label: string | null;
+}
+
+export function resolveSynopticPressureRegime(params: {
+  pressureInHg: number;
+  pressureDelta3HrInHg: number;
+  hasActiveStormAlert: boolean;
+  approachingSystemActive?: boolean;
+}): SynopticPressureRegimeResult {
+  const {
+    pressureInHg,
+    pressureDelta3HrInHg,
+    hasActiveStormAlert,
+    approachingSystemActive = false,
+  } = params;
+
+  if (!Number.isFinite(pressureInHg) || pressureInHg < 20) {
+    return { regime: SynopticPressureRegime.NEUTRAL, label: null };
+  }
+
+  // High-Pressure Ridge (>= 30.15 inHg steady or rising)
+  if (pressureInHg >= 30.15 && pressureDelta3HrInHg >= -0.02 && !approachingSystemActive) {
+    return {
+      regime: SynopticPressureRegime.HIGH_PRESSURE_RIDGE,
+      label: 'High-Pressure Ridge',
+    };
+  }
+
+  // Broad Low / Synoptic Trough (<= 29.95 inHg without active storm alert)
+  if (pressureInHg <= 29.95 && !hasActiveStormAlert) {
+    return {
+      regime: SynopticPressureRegime.BROAD_LOW_TROUGH,
+      label: 'Broad Low / Trough',
+    };
+  }
+
+  return { regime: SynopticPressureRegime.NEUTRAL, label: null };
+}
+
+/**
+ * Winter-aware clear-sky solar cover estimator using Spencer solar declination,
+ * Equation of Time, Earth–Sun perihelion eccentricity, Kasten–Young optical air mass
+ * (with elevation scaling), and Meinel transmittance so low-angle winter sun never
+ * produces false Overcast readings.
+ */
 export function estimateSkyCover(params: {
   solarRadiationWm2: number;
-  cloudBaseStatus: string;
+  cloudBaseStatus?: string;
   timestampMs: number;
   latitudeDeg: number | null;
   longitudeDeg: number | null;
-  timezoneId: string;
+  timezoneId?: string;
+  elevationMeters?: number | null;
 }): SkyCoverEstimate {
-  const { solarRadiationWm2, timestampMs, latitudeDeg, longitudeDeg } = params;
+  const { solarRadiationWm2, timestampMs, latitudeDeg, longitudeDeg, elevationMeters } = params;
   const date = new Date(timestampMs > 0 ? timestampMs : Date.now());
   const lat = latitudeDeg ?? 40.0;
   const lon = longitudeDeg ?? -75.0;
 
   const startOfYear = Date.UTC(date.getUTCFullYear(), 0, 0);
-  const dayOfYear = Math.floor((date.getTime() - startOfYear) / 86_400_000);
-  const declRad = ((23.44 * Math.PI) / 180) * Math.sin(((2 * Math.PI) / 365) * (dayOfYear - 81));
-  const utcHours = date.getUTCHours() + date.getUTCMinutes() / 60;
-  const solarTime = (utcHours + lon / 15 + 24) % 24;
-  const hourAngleRad = ((solarTime - 12) * 15 * Math.PI) / 180;
+  const dayOfYear = Math.max(1, Math.floor((date.getTime() - startOfYear) / 86_400_000));
+  const utcHours = date.getUTCHours() + date.getUTCMinutes() / 60 + date.getUTCSeconds() / 3600;
+
+  // Spencer (1971) fractional year, solar declination, and Equation of Time
+  const gamma = ((2 * Math.PI) / 365) * (dayOfYear - 1 + (utcHours - 12) / 24);
+  const eqTimeMin =
+    229.18 *
+    (0.000075 +
+      0.001868 * Math.cos(gamma) -
+      0.032077 * Math.sin(gamma) -
+      0.014615 * Math.cos(2 * gamma) -
+      0.040849 * Math.sin(2 * gamma));
+  const declRad =
+    0.006918 -
+    0.399912 * Math.cos(gamma) +
+    0.070257 * Math.sin(gamma) -
+    0.006758 * Math.cos(2 * gamma) +
+    0.000907 * Math.sin(2 * gamma) -
+    0.002697 * Math.cos(3 * gamma) +
+    0.00148 * Math.sin(3 * gamma);
+
+  const trueSolarMin = (((utcHours * 60 + eqTimeMin + 4 * lon) % 1440) + 1440) % 1440;
+  const hourAngleRad = ((trueSolarMin / 4 - 180) * Math.PI) / 180;
   const latRad = (lat * Math.PI) / 180;
   const sinElev =
     Math.sin(latRad) * Math.sin(declRad) +
     Math.cos(latRad) * Math.cos(declRad) * Math.cos(hourAngleRad);
   const elevDeg = (Math.asin(clamp(sinElev, -1, 1)) * 180) / Math.PI;
 
-  if (elevDeg < 4 && solarRadiationWm2 < 12) {
-    return { label: 'Night', clearSkyRatio: null, isNight: true };
+  // Astronomical night or low-horizon winter twilight guard
+  if (elevDeg <= 0 || (elevDeg < 4.5 && solarRadiationWm2 < 15)) {
+    return {
+      label: 'Night',
+      clearSkyRatio: null,
+      isNight: true,
+      solarElevationDeg: elevDeg,
+      clearSkyWm2: 0,
+    };
+  }
+  if (elevDeg < 7.5 && solarRadiationWm2 < 25) {
+    return {
+      label: 'Twilight',
+      clearSkyRatio: null,
+      isNight: true,
+      solarElevationDeg: elevDeg,
+      clearSkyWm2: 0,
+    };
   }
 
-  const clearSkyWm2 = Math.max(40, 1080 * Math.max(0.05, sinElev) * 0.78);
-  const ratio = clamp(solarRadiationWm2 / clearSkyWm2, 0, 1.2);
-  let label = 'Clear';
-  if (ratio < 0.25) label = 'Overcast';
-  else if (ratio < 0.50) label = 'Mostly Cloudy';
-  else if (ratio < 0.72) label = 'Partly Cloudy';
-  else if (ratio < 0.88) label = 'Mostly Clear';
+  // Earth–Sun perihelion/aphelion eccentricity factor (winter perihelion +3.3%)
+  const i0 = 1361 * (1 + 0.033 * Math.cos((2 * Math.PI * dayOfYear) / 365));
+  const safeSin = Math.max(0.035, sinElev);
+  // Kasten & Young (1989) optical air mass adjusted for station elevation
+  const elevM = Math.max(0, elevationMeters ?? 0);
+  const airMass =
+    (1 / (safeSin + 0.50572 * Math.pow(Math.max(0.5, elevDeg + 6.07995), -1.6364))) *
+    Math.exp(-elevM / 8434);
+  // Meinel clear-sky atmospheric transmittance + clear-sky diffuse component (~8%)
+  const transmittance = Math.pow(0.7, Math.pow(Math.max(0.5, airMass), 0.678));
+  // Low-angle winter pyranometer cosine & horizon attenuation guard (< 15° sun)
+  const lowAngleFactor = elevDeg < 15 ? 0.88 + (elevDeg / 15) * 0.12 : 1.0;
+  const clearSkyWm2 = Math.max(18, i0 * safeSin * transmittance * 1.08 * lowAngleFactor);
 
-  return { label, clearSkyRatio: ratio, isNight: false };
+  const ratio = clamp(solarRadiationWm2 / clearSkyWm2, 0, 1.25);
+  let label = 'Clear';
+  if (ratio < 0.45) label = 'Overcast';
+  else if (ratio < 0.62) label = 'Mostly Cloudy';
+  else if (ratio < 0.70) label = 'Partly Cloudy';
+  else if (ratio < 0.85) label = 'Mostly Clear';
+
+  return {
+    label,
+    clearSkyRatio: ratio,
+    isNight: false,
+    solarElevationDeg: elevDeg,
+    clearSkyWm2,
+  };
 }
 
 /**
@@ -563,17 +689,360 @@ function signedAngularShiftDeg(fromDeg: number, toDeg: number): number {
   return ((((toDeg - fromDeg) % 360) + 540) % 360) - 180;
 }
 
+function normalizeDeg360(deg: number): number {
+  return ((deg % 360) + 360) % 360;
+}
+
+function isAngleInSector(deg: number, startDeg: number, endDeg: number): boolean {
+  const d = normalizeDeg360(deg);
+  const s = normalizeDeg360(startDeg);
+  const e = normalizeDeg360(endDeg);
+  if (s <= e) return d >= s && d <= e;
+  return d >= s || d <= e;
+}
+
+function resolveLocalHourDecimal(timestampMs: number, timezoneId?: string): number {
+  const date = new Date(timestampMs > 0 ? timestampMs : Date.now());
+  if (timezoneId && timezoneId.trim().length > 0) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: timezoneId,
+        hour: 'numeric',
+        minute: 'numeric',
+        hour12: false,
+      }).formatToParts(date);
+      const h = Number(parts.find((p) => p.type === 'hour')?.value ?? NaN);
+      const m = Number(parts.find((p) => p.type === 'minute')?.value ?? NaN);
+      if (Number.isFinite(h) && Number.isFinite(m)) {
+        return (h % 24) + m / 60;
+      }
+    } catch {
+      // Fallback to browser local time
+    }
+  }
+  return date.getHours() + date.getMinutes() / 60;
+}
+
 /**
- * Multi-window Cold Front & Air-Mass Boundary Detector.
- * Evaluates directional veering/backing, dew point drop (ΔTd), barometric pressure
- * fall-then-rise trough inflection (inHg/hr), and gust surge across 1h/3h/6h/12h/24h windows.
+ * Computes continuous overcast minutes (< 45% clear-sky solar) ending at the latest observation,
+ * ignoring brief tree/roof shadows shorter than 15 minutes.
+ */
+function computeContinuousOvercastMinutes(params: {
+  allObservations24h: StormObservation[];
+  latitudeDeg: number | null;
+  longitudeDeg: number | null;
+  elevationMeters: number | null;
+  timezoneId?: string;
+}): number {
+  const { allObservations24h, latitudeDeg, longitudeDeg, elevationMeters, timezoneId } = params;
+  if (allObservations24h.length < 2) return 0;
+
+  const latest = allObservations24h[allObservations24h.length - 1];
+  const lookbackCutoff = latest.timestampMs - 90 * 60_000;
+  let overcastStartMs: number | null = null;
+  let consecutiveOvercastSamples = 0;
+
+  for (let i = allObservations24h.length - 1; i >= 0; i--) {
+    const o = allObservations24h[i];
+    if (o.timestampMs < lookbackCutoff) break;
+    if (o.solarRadiationWm2 == null) continue;
+    const sky = estimateSkyCover({
+      solarRadiationWm2: o.solarRadiationWm2,
+      timestampMs: o.timestampMs,
+      latitudeDeg,
+      longitudeDeg,
+      timezoneId,
+      elevationMeters,
+    });
+    if (sky.isNight || sky.clearSkyRatio == null) {
+      break;
+    }
+    if (sky.clearSkyRatio < 0.45) {
+      overcastStartMs = o.timestampMs;
+      consecutiveOvercastSamples++;
+    } else {
+      break;
+    }
+  }
+
+  if (overcastStartMs == null || consecutiveOvercastSamples < 2) return 0;
+  return Math.max(0, (latest.timestampMs - overcastStartMs) / 60_000);
+}
+
+/**
+ * Day & Night Approaching System Detector (works even above 30.15 inHg).
+ * Requires active falling pressure (3h <= -0.03 inHg AND 1h <= -0.01 inHg) plus at least ONE
+ * pre-storm signature: (a) Spread <= 5.0°F / Saturated / Fog / Low Stratus, (b) 15+ min continuous
+ * Overcast (< 45% clear-sky solar), or (c) steep regional drop <= -0.08 inHg/3h.
+ * Blocks clear-sky afternoon solar tides (11:00 AM–4:30 PM, Clear >= 70%, Spread > 10°F, 3h > -0.08).
+ */
+export function evaluateApproachingSystem(params: {
+  pressureDelta3HrInHg: number;
+  pressureDelta1HrInHg: number;
+  dewPointSpreadF: number;
+  cloudBaseFt: number;
+  overcastContinuousMinutes: number;
+  skyCover: SkyCoverEstimate;
+  timestampMs: number;
+  timezoneId?: string;
+}): ApproachingSystemAnalysis {
+  const {
+    pressureDelta3HrInHg,
+    pressureDelta1HrInHg,
+    dewPointSpreadF,
+    cloudBaseFt,
+    overcastContinuousMinutes,
+    skyCover,
+    timestampMs,
+    timezoneId,
+  } = params;
+
+  const isActivelyFalling = pressureDelta3HrInHg <= -0.03 && pressureDelta1HrInHg <= -0.01;
+  if (!isActivelyFalling) {
+    return {
+      ...EMPTY_APPROACHING_SYSTEM,
+      pressureDelta3HrInHg,
+      pressureDelta1HrInHg,
+    };
+  }
+
+  const localHour = resolveLocalHourDecimal(timestampMs, timezoneId);
+  const isAfternoonWindow = localHour >= 11.0 && localHour <= 16.5;
+  const isClearSky = !skyCover.isNight && (skyCover.clearSkyRatio ?? 0) >= 0.70;
+  const blockedBySolarTide =
+    isAfternoonWindow && isClearSky && dewPointSpreadF > 10.0 && pressureDelta3HrInHg > -0.08;
+
+  if (blockedBySolarTide) {
+    return {
+      active: false,
+      blockedBySolarTide: true,
+      pressureDelta3HrInHg,
+      pressureDelta1HrInHg,
+      triggerReason: null,
+      summary: `Afternoon clear-sky barometric tide (${pressureDelta3HrInHg.toFixed(2)} inHg/3h, spread ${dewPointSpreadF.toFixed(1)}°F) — suppressed.`,
+    };
+  }
+
+  const hasMoistureOrStratus = dewPointSpreadF <= 5.0 || cloudBaseFt < 2000;
+  const hasSustainedOvercast = overcastContinuousMinutes >= 15;
+  const hasSteepDrop = pressureDelta3HrInHg <= -0.08;
+
+  if (!hasMoistureOrStratus && !hasSustainedOvercast && !hasSteepDrop) {
+    return {
+      active: false,
+      blockedBySolarTide: false,
+      pressureDelta3HrInHg,
+      pressureDelta1HrInHg,
+      triggerReason: null,
+      summary: `Falling pressure (${pressureDelta3HrInHg.toFixed(2)} inHg/3h, ${pressureDelta1HrInHg.toFixed(2)} inHg/1h) without pre-storm moisture/overcast signature yet.`,
+    };
+  }
+
+  const reasons: string[] = [];
+  if (hasSteepDrop) reasons.push(`steep drop ${pressureDelta3HrInHg.toFixed(2)} inHg/3h`);
+  if (hasMoistureOrStratus) {
+    reasons.push(
+      dewPointSpreadF <= 5.0
+        ? `moistening spread ${dewPointSpreadF.toFixed(1)}°F`
+        : `low stratus (Est. ${cloudBaseFt.toLocaleString()} ft)`
+    );
+  }
+  if (hasSustainedOvercast) {
+    reasons.push(`overcast ${Math.round(overcastContinuousMinutes)}m`);
+  }
+
+  const triggerReason = reasons.join(' · ');
+  return {
+    active: true,
+    blockedBySolarTide: false,
+    pressureDelta3HrInHg,
+    pressureDelta1HrInHg,
+    triggerReason,
+    summary: `Approaching System: falling ${pressureDelta3HrInHg.toFixed(2)} inHg/3h (${pressureDelta1HrInHg.toFixed(2)} inHg/1h) with ${triggerReason}.`,
+  };
+}
+
+/**
+ * Evaluates Sheltered-Station Squall Line / Gust Front:
+ * 10m Open-Terrain Peak Gust >= 18.0 mph (or Raw Peak Gust >= 14.0 mph) with >= 45° wind shift
+ * within 30 minutes AND either rapid cooling (<= -3.0°F in 30m) or mesohigh pressure jump
+ * (>= +0.03 inHg in 30m).
+ */
+function evaluateSquallLine(params: {
+  allObservations24h: StormObservation[];
+  openTerrainTrim: number;
+  siteCalibration: SiteCalibrationConfig;
+  nowMs: number;
+}): SquallLineAnalysis {
+  const { allObservations24h, openTerrainTrim, siteCalibration, nowMs } = params;
+  const obs30m = allObservations24h.filter((o) => o.timestampMs >= nowMs - 32 * 60_000);
+  if (obs30m.length < 3) return { ...EMPTY_SQUALL_LINE };
+
+  const seg = Math.max(1, Math.floor(obs30m.length / 3));
+  const earlyDir = circularMeanDirectionDeg(obs30m.slice(0, seg));
+  const lateDir = circularMeanDirectionDeg(obs30m.slice(obs30m.length - seg));
+  const windShift30mDeg =
+    earlyDir != null && lateDir != null ? Math.round(signedAngularShiftDeg(earlyDir, lateDir)) : 0;
+
+  let rawPeakGust30mMph = 0;
+  let est10mPeakGust30mMph = 0;
+  for (const o of obs30m) {
+    if (o.gustMph > rawPeakGust30mMph) rawPeakGust30mMph = o.gustMph;
+    const est = estimateOpenTerrainWind(
+      o.avgMph,
+      o.gustMph,
+      o.directionDeg,
+      openTerrainTrim,
+      siteCalibration,
+      true
+    );
+    if (est.estPeakGustMph > est10mPeakGust30mMph) {
+      est10mPeakGust30mMph = est.estPeakGustMph;
+    }
+  }
+
+  const validTemps = obs30m.filter((o) => o.airTempF != null);
+  const tempDelta30mF =
+    validTemps.length >= 2
+      ? (validTemps[validTemps.length - 1].airTempF ?? 0) - (validTemps[0].airTempF ?? 0)
+      : 0;
+
+  const validPress = obs30m.filter((o) => o.pressureInHg > 20);
+  const pressureDelta30mInHg =
+    validPress.length >= 2
+      ? validPress[validPress.length - 1].pressureInHg - validPress[0].pressureInHg
+      : 0;
+
+  const hasGustGate = est10mPeakGust30mMph >= 18.0 || rawPeakGust30mMph >= 14.0;
+  const hasShiftGate = Math.abs(windShift30mDeg) >= 45;
+  const hasThermalOrMesohigh = tempDelta30mF <= -3.0 || pressureDelta30mInHg >= 0.03;
+  const active = hasGustGate && hasShiftGate && hasThermalOrMesohigh;
+
+  if (!active) {
+    return {
+      active: false,
+      windShift30mDeg,
+      tempDelta30mF,
+      pressureDelta30mInHg,
+      rawPeakGust30mMph,
+      est10mPeakGust30mMph,
+      summary: 'No squall line or gust front signature.',
+    };
+  }
+
+  const drivers: string[] = [];
+  if (tempDelta30mF <= -3.0) drivers.push(`rapid cooling ${tempDelta30mF.toFixed(1)}°F/30m`);
+  if (pressureDelta30mInHg >= 0.03) {
+    drivers.push(`mesohigh jump +${pressureDelta30mInHg.toFixed(2)} inHg/30m`);
+  }
+
+  return {
+    active: true,
+    windShift30mDeg,
+    tempDelta30mF,
+    pressureDelta30mInHg,
+    rawPeakGust30mMph,
+    est10mPeakGust30mMph,
+    summary: `Squall Line / Gust Front: ${Math.abs(windShift30mDeg)}° shift, ${rawPeakGust30mMph.toFixed(0)} mph raw (${est10mPeakGust30mMph.toFixed(0)} mph 10m est) with ${drivers.join(' & ')}.`,
+  };
+}
+
+/**
+ * Evaluates Gusty Conditions Watch (Gust Factor >= 2.2x with Raw Peak >= 11 mph or 10m Peak >= 15 mph)
+ * and Low-Level Shear Watch (pronounced open-terrain gust shear / turbulent boundary-layer mixing).
+ */
+function evaluateGustyConditions(params: {
+  allObservations24h: StormObservation[];
+  openTerrainTrim: number;
+  siteCalibration: SiteCalibrationConfig;
+  windShift30mDeg: number;
+  nowMs: number;
+}): GustyConditionsAnalysis {
+  const { allObservations24h, openTerrainTrim, siteCalibration, windShift30mDeg, nowMs } = params;
+  const obsRecent = allObservations24h.filter((o) => o.timestampMs >= nowMs - 20 * 60_000);
+  if (obsRecent.length === 0) return { ...EMPTY_GUSTY_CONDITIONS };
+
+  let rawPeakGustMph = 0;
+  let est10mPeakGustMph = 0;
+  let sumAvg = 0;
+  let peakGustFactor = 1.0;
+
+  for (const o of obsRecent) {
+    sumAvg += o.avgMph;
+    if (o.gustMph > rawPeakGustMph) rawPeakGustMph = o.gustMph;
+    const est = estimateOpenTerrainWind(
+      o.avgMph,
+      o.gustMph,
+      o.directionDeg,
+      openTerrainTrim,
+      siteCalibration,
+      true
+    );
+    if (est.estPeakGustMph > est10mPeakGustMph) {
+      est10mPeakGustMph = est.estPeakGustMph;
+    }
+    if (o.avgMph >= 2.0) {
+      const gf = o.gustMph / o.avgMph;
+      if (gf > peakGustFactor) peakGustFactor = gf;
+    }
+  }
+
+  const recentAvg = sumAvg / obsRecent.length;
+  const windowGustFactor = recentAvg >= 2.0 ? rawPeakGustMph / recentAvg : 1.0;
+  const gustFactor = Math.max(peakGustFactor, windowGustFactor);
+  const shearDeltaMph = Math.max(0, est10mPeakGustMph - recentAvg);
+
+  const active = gustFactor >= 2.2 && (rawPeakGustMph >= 11.0 || est10mPeakGustMph >= 15.0);
+  const lowLevelShearWatchActive =
+    (shearDeltaMph >= 16.0 && est10mPeakGustMph >= 22.0) ||
+    (gustFactor >= 2.6 && est10mPeakGustMph >= 25.0) ||
+    (Math.abs(windShift30mDeg) >= 50 && est10mPeakGustMph >= 24.0);
+
+  return {
+    active,
+    gustFactor,
+    rawPeakGustMph,
+    est10mPeakGustMph,
+    lowLevelShearWatchActive,
+    shearDeltaMph,
+    summary: lowLevelShearWatchActive
+      ? `Low-Level Shear Watch: ${gustFactor.toFixed(1)}x gust factor (${rawPeakGustMph.toFixed(0)} mph raw / ${est10mPeakGustMph.toFixed(0)} mph 10m est, shear Δ ${shearDeltaMph.toFixed(0)} mph).`
+      : active
+      ? `Gusty Conditions Watch: ${gustFactor.toFixed(1)}x gust factor (peak ${rawPeakGustMph.toFixed(0)} mph raw / ${est10mPeakGustMph.toFixed(0)} mph 10m est).`
+      : 'Steady boundary-layer flow.',
+  };
+}
+
+/**
+ * Complete 6-Type Frontal & Boundary Detector (Cold Front, Warm Front, Occluded Front,
+ * Dry Frontal Passage, Frontal Boundary Zone / Stationary Boundary, General Frontal Passage)
+ * plus Day & Night Approaching System fallback.
  */
 export function analyzeFrontalBoundary(params: {
   windowObservations: StormObservation[];
+  allObservations24h?: StormObservation[];
   interval: StormInterval;
   pressureDelta3HrInHg: number;
+  pressureDelta1HrInHg?: number;
+  openTerrainTrim?: number;
+  siteCalibration?: SiteCalibrationConfig;
+  isOvercast?: boolean;
+  isWetConditions?: boolean;
+  approachingSystem?: ApproachingSystemAnalysis;
 }): FrontalBoundaryAnalysis {
-  const { windowObservations, interval, pressureDelta3HrInHg } = params;
+  const {
+    windowObservations,
+    allObservations24h = windowObservations,
+    interval,
+    pressureDelta3HrInHg,
+    pressureDelta1HrInHg = 0,
+    openTerrainTrim = 1.0,
+    siteCalibration = DEFAULT_SITE_CALIBRATION,
+    isOvercast = false,
+    isWetConditions = false,
+    approachingSystem,
+  } = params;
+
   if (windowObservations.length < 4) {
     return {
       ...EMPTY_FRONTAL_BOUNDARY,
@@ -584,9 +1053,11 @@ export function analyzeFrontalBoundary(params: {
   const n = windowObservations.length;
   const segSize = Math.max(2, Math.floor(n / 3));
   const earlySlice = windowObservations.slice(0, segSize);
+  const midSlice = windowObservations.slice(segSize, Math.max(segSize + 1, n - segSize));
   const recentSlice = windowObservations.slice(n - segSize);
 
   const earlyDir = circularMeanDirectionDeg(earlySlice);
+  const midDir = circularMeanDirectionDeg(midSlice);
   const recentDir = circularMeanDirectionDeg(recentSlice);
   const rawShift =
     earlyDir != null && recentDir != null ? signedAngularShiftDeg(earlyDir, recentDir) : 0;
@@ -598,16 +1069,74 @@ export function analyzeFrontalBoundary(params: {
   const fromCardinal = earlyDir != null ? degreesToCardinal(earlyDir) : '—';
   const toCardinal = recentDir != null ? degreesToCardinal(recentDir) : '—';
 
-  // Smooth dew point start vs end (average of up to 4 earliest & latest valid points)
+  // Smooth dew point & air temperature deltas over selected window
   const validDp = windowObservations.filter((o) => o.dewPointF != null);
   let dewPointDeltaF = 0;
   if (validDp.length >= 2) {
     const k = Math.min(4, Math.max(1, Math.floor(validDp.length / 4)));
-    const startAvg =
-      validDp.slice(0, k).reduce((sum, o) => sum + (o.dewPointF ?? 0), 0) / k;
+    const startAvg = validDp.slice(0, k).reduce((sum, o) => sum + (o.dewPointF ?? 0), 0) / k;
     const endAvg =
       validDp.slice(validDp.length - k).reduce((sum, o) => sum + (o.dewPointF ?? 0), 0) / k;
     dewPointDeltaF = endAvg - startAvg;
+  }
+
+  const validTemp = windowObservations.filter((o) => o.airTempF != null);
+  let tempDeltaF = 0;
+  if (validTemp.length >= 2) {
+    const k = Math.min(4, Math.max(1, Math.floor(validTemp.length / 4)));
+    const startT = validTemp.slice(0, k).reduce((sum, o) => sum + (o.airTempF ?? 0), 0) / k;
+    const endT =
+      validTemp.slice(validTemp.length - k).reduce((sum, o) => sum + (o.airTempF ?? 0), 0) / k;
+    tempDeltaF = endT - startT;
+  }
+
+  // 1–3h focused thermal/moisture swings for Dry Front & Stationary Boundary evaluation
+  const latestObs = windowObservations[n - 1];
+  const obs1to3h = allObservations24h.filter(
+    (o) => o.timestampMs >= latestObs.timestampMs - 3 * 3600_000
+  );
+  const dp1to3h = obs1to3h.filter((o) => o.dewPointF != null).map((o) => o.dewPointF as number);
+  const t1to3h = obs1to3h.filter((o) => o.airTempF != null).map((o) => o.airTempF as number);
+  const dewPointDelta1to3hF = dp1to3h.length >= 2 ? dp1to3h[dp1to3h.length - 1] - dp1to3h[0] : dewPointDeltaF;
+  const tempDelta1to3hF = t1to3h.length >= 2 ? t1to3h[t1to3h.length - 1] - t1to3h[0] : tempDeltaF;
+  const dpSwing1to3hF = dp1to3h.length >= 2 ? Math.max(...dp1to3h) - Math.min(...dp1to3h) : Math.abs(dewPointDeltaF);
+  const tempSwing1to3hF = t1to3h.length >= 2 ? Math.max(...t1to3h) - Math.min(...t1to3h) : Math.abs(tempDeltaF);
+
+  // Direction oscillation detector for stalled Frontal Boundary Zone (>= 50° back-and-forth swing)
+  let oscillationDeg = 0;
+  let hasBoundaryReversal = false;
+  if (earlyDir != null && midDir != null && recentDir != null) {
+    const leg1 = signedAngularShiftDeg(earlyDir, midDir);
+    const leg2 = signedAngularShiftDeg(midDir, recentDir);
+    if (leg1 * leg2 < 0) {
+      oscillationDeg = Math.round(Math.min(Math.abs(leg1), Math.abs(leg2)));
+      hasBoundaryReversal = Math.max(Math.abs(leg1), Math.abs(leg2)) >= 50 && oscillationDeg >= 30;
+    }
+  }
+  if (!hasBoundaryReversal && obs1to3h.length >= 6) {
+    // Check 4 sub-slices across 1–3h for >= 50° oscillation with reversal
+    const q = Math.max(2, Math.floor(obs1to3h.length / 4));
+    const dirs: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      const d = circularMeanDirectionDeg(obs1to3h.slice(i * q, (i + 1) * q));
+      if (d != null) dirs.push(d);
+    }
+    if (dirs.length >= 3) {
+      let maxSwing = 0;
+      let prevSign = 0;
+      let reversed = false;
+      for (let i = 1; i < dirs.length; i++) {
+        const s = signedAngularShiftDeg(dirs[i - 1], dirs[i]);
+        if (Math.abs(s) > maxSwing) maxSwing = Math.abs(s);
+        const sign = s >= 20 ? 1 : s <= -20 ? -1 : 0;
+        if (sign !== 0 && prevSign !== 0 && sign !== prevSign) reversed = true;
+        if (sign !== 0) prevSign = sign;
+      }
+      if (reversed && maxSwing >= 50) {
+        hasBoundaryReversal = true;
+        oscillationDeg = Math.max(oscillationDeg, Math.round(maxSwing));
+      }
+    }
   }
 
   // Barometric fall-then-rise trough inflection & hourly rate
@@ -615,6 +1144,7 @@ export function analyzeFrontalBoundary(params: {
   let pressureTroughDropInHg = 0;
   let pressureReboundInHg = 0;
   let pressureRateInHgHr = 0;
+  let pressureDeltaWindowInHg = 0;
   let hasFallThenRiseInflection = false;
 
   if (validP.length >= 3) {
@@ -635,14 +1165,13 @@ export function analyzeFrontalBoundary(params: {
     }
 
     const latestP = validP[validP.length - 1];
+    pressureDeltaWindowInHg = latestP.pressureInHg - validP[0].pressureInHg;
     pressureTroughDropInHg = minP - preTroughMax; // <= 0
     pressureReboundInHg = latestP.pressureInHg - minP; // >= 0
 
-    // Recent hourly barometric rate over last ~1-3 hours (or available span)
     const rateLookbackMs = Math.min(stormIntervalHours(interval), 3) * 3600_000;
     const rateCutoff = latestP.timestampMs - rateLookbackMs;
-    const rateRef =
-      validP.find((o) => o.timestampMs >= rateCutoff) ?? validP[0];
+    const rateRef = validP.find((o) => o.timestampMs >= rateCutoff) ?? validP[0];
     const dtHours = Math.max(0.25, (latestP.timestampMs - rateRef.timestampMs) / 3600_000);
     pressureRateInHgHr = (latestP.pressureInHg - rateRef.pressureInHg) / dtHours;
 
@@ -653,12 +1182,31 @@ export function analyzeFrontalBoundary(params: {
       pressureReboundInHg >= 0.020;
   }
 
-  // Wind gust surge detection (recent peak gust vs early average gust)
+  // Wind speed & 10m open-terrain aggregates for recent slice
   const earlyAvgGust =
     earlySlice.reduce((sum, o) => sum + o.gustMph, 0) / Math.max(1, earlySlice.length);
-  const recentPeakGust = recentSlice.reduce((max, o) => Math.max(max, o.gustMph), 0);
-  const recentAvgWind =
-    recentSlice.reduce((sum, o) => sum + o.avgMph, 0) / Math.max(1, recentSlice.length);
+  let recentPeakGust = 0;
+  let recentSumAvg = 0;
+  let recent10mSumAvg = 0;
+  let recent10mPeakGust = 0;
+
+  for (const o of recentSlice) {
+    recentSumAvg += o.avgMph;
+    if (o.gustMph > recentPeakGust) recentPeakGust = o.gustMph;
+    const est = estimateOpenTerrainWind(
+      o.avgMph,
+      o.gustMph,
+      o.directionDeg,
+      openTerrainTrim,
+      siteCalibration,
+      true
+    );
+    recent10mSumAvg += est.estSustainedMph;
+    if (est.estPeakGustMph > recent10mPeakGust) recent10mPeakGust = est.estPeakGustMph;
+  }
+
+  const recentAvgWind = recentSumAvg / Math.max(1, recentSlice.length);
+  const recent10mAvgWind = recent10mSumAvg / Math.max(1, recentSlice.length);
   const gustSurgeMph = Math.max(0, recentPeakGust - earlyAvgGust);
 
   const shiftLabel =
@@ -666,95 +1214,135 @@ export function analyzeFrontalBoundary(params: {
       ? `steady ${toCardinal}`
       : `${windShiftType} ${Math.abs(windShiftDeg)}° (${fromCardinal} → ${toCardinal})`;
 
-  // 1. Active Storm Front: strict cold-front signature requiring a dew point drop (<= -3.0°F, never a rise),
-  //    a sustained wind shift (>= 45°), a clear barometric fall-then-rise inflection (>= 0.04 inHg), and a gust surge.
-  const hasSharpWindShift = absShift >= 45;
-  const hasDewPointDrop = dewPointDeltaF <= -3.0;
-  const hasGustSurge = recentPeakGust >= 18.0 || gustSurgeMph >= 9.0;
-  const hasStrongPressureInflection =
-    hasFallThenRiseInflection &&
-    pressureTroughDropInHg <= -0.04 &&
-    pressureReboundInHg >= 0.04;
-
-  if (hasSharpWindShift && hasDewPointDrop && hasStrongPressureInflection && hasGustSurge) {
-    const inflectionDetail = `barometric trough inflection (${pressureTroughDropInHg.toFixed(2)} then +${pressureReboundInHg.toFixed(2)} inHg)`;
-    return {
-      regime: FrontalRegime.ACTIVE_STORM_FRONT,
-      label: 'Active Storm Front',
-      windShiftDeg,
-      windShiftType,
-      fromCardinal,
-      toCardinal,
-      dewPointDeltaF,
-      pressureRateInHgHr,
-      pressureTroughDropInHg,
-      pressureReboundInHg,
-      hasFallThenRiseInflection,
-      gustSurgeMph,
-      summary: `Active storm front passage: wind ${shiftLabel} with gust surge to ${recentPeakGust.toFixed(0)} mph, ΔTd ${dewPointDeltaF.toFixed(1)}°F, and ${inflectionDetail}.`,
-    };
-  }
-
-  // 2. Quiet / Light-Wind Frontal Shift: gentle air-mass boundary with dew point drop & wind shift without severe gusts
-  const hasQuietShift =
-    (absShift >= 30 && dewPointDeltaF <= -3.0) ||
-    (hasFallThenRiseInflection && absShift >= 25 && dewPointDeltaF <= -2.0) ||
-    (absShift >= 45 && dewPointDeltaF <= -2.0 && recentAvgWind < 10.0);
-
-  if (hasQuietShift) {
-    const inflectionNote = hasFallThenRiseInflection
-      ? ` with subtle pressure trough rebound (+${pressureReboundInHg.toFixed(2)} inHg)`
-      : '';
-    return {
-      regime: FrontalRegime.QUIET_FRONTAL_SHIFT,
-      label: 'Quiet / Light-Wind Frontal Shift',
-      windShiftDeg,
-      windShiftType,
-      fromCardinal,
-      toCardinal,
-      dewPointDeltaF,
-      pressureRateInHgHr,
-      pressureTroughDropInHg,
-      pressureReboundInHg,
-      hasFallThenRiseInflection,
-      gustSurgeMph,
-      summary: `Gentle air-mass boundary: wind ${shiftLabel}, dew point drop ${dewPointDeltaF.toFixed(1)}°F${inflectionNote} under light winds (peak ${recentPeakGust.toFixed(0)} mph).`,
-    };
-  }
-
-  // 3. Approaching Front: sustained pressure fall ahead of trough
-  if (pressureDelta3HrInHg <= -0.05 || pressureRateInHgHr <= -0.020) {
-    return {
-      regime: FrontalRegime.APPROACHING_FRONT,
-      label: 'Approaching Front',
-      windShiftDeg,
-      windShiftType,
-      fromCardinal,
-      toCardinal,
-      dewPointDeltaF,
-      pressureRateInHgHr,
-      pressureTroughDropInHg,
-      pressureReboundInHg,
-      hasFallThenRiseInflection,
-      gustSurgeMph,
-      summary: `Falling pressure (${pressureRateInHgHr.toFixed(3)} inHg/hr, 3h Δ ${pressureDelta3HrInHg.toFixed(2)} inHg) with ${shiftLabel} flow ahead of approaching boundary.`,
-    };
-  }
-
-  // 4. Steady Air Mass
-  return {
-    regime: FrontalRegime.NONE,
-    label: 'Steady Air Mass',
+  const baseResult = {
     windShiftDeg,
     windShiftType,
     fromCardinal,
     toCardinal,
     dewPointDeltaF,
+    tempDeltaF,
     pressureRateInHgHr,
     pressureTroughDropInHg,
     pressureReboundInHg,
     hasFallThenRiseInflection,
     gustSurgeMph,
+    oscillationDeg,
+  };
+
+  // 1. Cold Front Passage: >= 35° clockwise veer into 290°–20° (WNW–N), <= -4.0°F ΔTd,
+  //    and >= +0.03 inHg pressure rise (or Falling -> Rising inflection).
+  const isColdFrontVeer =
+    windShiftDeg >= 35 && recentDir != null && isAngleInSector(recentDir, 290, 20);
+  const hasColdFrontPressure =
+    pressureReboundInHg >= 0.03 ||
+    pressureDeltaWindowInHg >= 0.03 ||
+    pressureDelta3HrInHg >= 0.03 ||
+    (hasFallThenRiseInflection && pressureReboundInHg >= 0.025);
+  if (isColdFrontVeer && dewPointDeltaF <= -4.0 && hasColdFrontPressure) {
+    return {
+      ...baseResult,
+      regime: FrontalRegime.COLD_FRONT,
+      label: 'Cold Front Passage',
+      summary: `Cold Front Passage: clockwise veer ${windShiftDeg}° (${fromCardinal} → ${toCardinal}), ΔTd ${dewPointDeltaF.toFixed(1)}°F, and pressure rebound +${Math.max(pressureReboundInHg, pressureDelta3HrInHg, pressureDeltaWindowInHg).toFixed(2)} inHg.`,
+    };
+  }
+
+  // 2. Warm Front Passage: >= 35° clockwise veer from NE–E–SE into 150°–240° (S–SW),
+  //    >= +4.0°F ΔTd rise, and pressure leveling off after a fall.
+  const isWarmFrontVeer =
+    windShiftDeg >= 35 &&
+    earlyDir != null &&
+    recentDir != null &&
+    isAngleInSector(earlyDir, 25, 155) &&
+    isAngleInSector(recentDir, 150, 240);
+  const pressureLeveledAfterFall =
+    (pressureTroughDropInHg <= -0.02 && pressureRateInHgHr >= -0.015) ||
+    (pressureDelta3HrInHg <= -0.02 && pressureDelta1HrInHg >= -0.015);
+  if (isWarmFrontVeer && dewPointDeltaF >= 4.0 && pressureLeveledAfterFall) {
+    return {
+      ...baseResult,
+      regime: FrontalRegime.WARM_FRONT,
+      label: 'Warm Front Passage',
+      summary: `Warm Front Passage: clockwise veer ${windShiftDeg}° (${fromCardinal} → ${toCardinal}), ΔTd +${dewPointDeltaF.toFixed(1)}°F, with barometer leveling after a ${Math.abs(Math.min(pressureTroughDropInHg, pressureDelta3HrInHg)).toFixed(2)} inHg fall.`,
+    };
+  }
+
+  // 3. Occluded Front Passage: distinct V-shaped pressure trough (Falling -> Rising rebound >= +0.03 inHg)
+  //    + >= 35° wind shift under Overcast or wet conditions.
+  const hasVShapedTrough =
+    hasFallThenRiseInflection && pressureTroughDropInHg <= -0.025 && pressureReboundInHg >= 0.03;
+  if (hasVShapedTrough && absShift >= 35 && (isOvercast || isWetConditions)) {
+    return {
+      ...baseResult,
+      regime: FrontalRegime.OCCLUDED_FRONT,
+      label: 'Occluded Front Passage',
+      summary: `Occluded Front Passage: V-shaped pressure trough (${pressureTroughDropInHg.toFixed(2)} then +${pressureReboundInHg.toFixed(2)} inHg) with ${shiftLabel} under ${isWetConditions ? 'wet' : 'overcast'} skies.`,
+    };
+  }
+
+  // 4. Dry Frontal Passage: >= 35° wind shift with steady/rising pressure and EITHER
+  //    (a) brisk wind (10m Avg >= 7.5 mph or Raw Avg >= 4.5 mph) with <= -4.0°F ΔTd, OR
+  //    (b) sharp air-mass drying (ΔTd <= -6.0°F in 1–3h) under >= 3.0 mph sheltered winds
+  //    (explicitly blocking calm sunrise warm-ups where +T occurs with < 3.0 mph wind).
+  const isSteadyOrRisingPressure =
+    pressureDelta3HrInHg >= -0.02 || pressureRateInHgHr >= -0.008 || pressureReboundInHg >= 0.02;
+  const isCalmSunriseWarmup =
+    tempDelta1to3hF > 0 && recentAvgWind < 3.0 && recent10mAvgWind < 3.0;
+  const dryBriskBranch =
+    (recent10mAvgWind >= 7.5 || recentAvgWind >= 4.5) && dewPointDeltaF <= -4.0;
+  const drySharpDryingBranch =
+    (dewPointDelta1to3hF <= -6.0 || dewPointDeltaF <= -6.0) &&
+    (recentAvgWind >= 3.0 || recent10mAvgWind >= 3.0) &&
+    !isCalmSunriseWarmup;
+
+  if (absShift >= 35 && isSteadyOrRisingPressure && (dryBriskBranch || drySharpDryingBranch)) {
+    const dryDetail = drySharpDryingBranch
+      ? `sharp drying ΔTd ${Math.min(dewPointDelta1to3hF, dewPointDeltaF).toFixed(1)}°F`
+      : `brisk post-frontal flow (${recent10mAvgWind.toFixed(1)} mph 10m est, ΔTd ${dewPointDeltaF.toFixed(1)}°F)`;
+    return {
+      ...baseResult,
+      regime: FrontalRegime.DRY_FRONT,
+      label: 'Dry Frontal Passage',
+      summary: `Dry Frontal Passage: ${shiftLabel} with steady/rising pressure and ${dryDetail}.`,
+    };
+  }
+
+  // 5. Frontal Boundary Zone (Stationary Boundary): wind direction oscillates >= 50° across a
+  //    stalled boundary with >= 4.0°F temperature or dew-point swing over 1–3h.
+  if (hasBoundaryReversal && oscillationDeg >= 50 && (tempSwing1to3hF >= 4.0 || dpSwing1to3hF >= 4.0)) {
+    return {
+      ...baseResult,
+      regime: FrontalRegime.STATIONARY_BOUNDARY,
+      label: 'Frontal Boundary Zone',
+      summary: `Frontal Boundary Zone: stalled boundary with ${oscillationDeg}° wind oscillations and ${Math.max(tempSwing1to3hF, dpSwing1to3hF).toFixed(1)}°F thermal/moisture swing over 1–3h.`,
+    };
+  }
+
+  // 6. Frontal Passage (General Synoptic Shift): >= 60° shift evaluated with 10m Open-Terrain wind gate
+  //    (10m Avg >= 8.0 mph or 10m Gust >= 18.0 mph).
+  if (absShift >= 60 && (recent10mAvgWind >= 8.0 || recent10mPeakGust >= 18.0)) {
+    return {
+      ...baseResult,
+      regime: FrontalRegime.FRONTAL_PASSAGE,
+      label: 'Frontal Passage',
+      summary: `Frontal Passage: major ${shiftLabel} across 10m open-terrain flow (${recent10mAvgWind.toFixed(1)} mph avg / ${recent10mPeakGust.toFixed(0)} mph gust).`,
+    };
+  }
+
+  // Fallback: Day & Night Approaching System
+  if (approachingSystem?.active) {
+    return {
+      ...baseResult,
+      regime: FrontalRegime.APPROACHING_SYSTEM,
+      label: 'Approaching System',
+      summary: approachingSystem.summary,
+    };
+  }
+
+  return {
+    ...baseResult,
+    regime: FrontalRegime.NONE,
+    label: 'Steady Air Mass',
     summary: `No active frontal passage in ${interval} window (${shiftLabel}, ΔTd ${dewPointDeltaF >= 0 ? '+' : ''}${dewPointDeltaF.toFixed(1)}°F, ${pressureRateInHgHr >= 0 ? '+' : ''}${pressureRateInHgHr.toFixed(3)} inHg/hr).`,
   };
 }
@@ -766,11 +1354,14 @@ export function classifyPrecipitationPhase(params: {
   deltaTF: number;
   rainRateInHr: number;
   dewPointDelta1HrF: number;
+  dewPointDelta3HrF?: number;
   tempDeltaF: number;
+  tempDelta3HrF?: number;
   windowLabel: string;
   solarRadiationWm2: number;
   rainAccum12HrIn: number;
   rawAvgWindMph: number;
+  est10mAvgWindMph?: number;
   isHapticPrecipOnsetActive: boolean;
   isDewPointSpreadNarrowing: boolean;
   isValleyColdPool: boolean;
@@ -778,6 +1369,8 @@ export function classifyPrecipitationPhase(params: {
   frontalBoundary?: FrontalBoundaryAnalysis;
   windDirectionDeg: number;
   pressureDelta3HrInHg: number;
+  pressureDelta1HrInHg?: number;
+  skyCover?: SkyCoverEstimate;
   siteCalibration?: SiteCalibrationConfig;
 }): PrecipitationPhaseAnalysis {
   const {
@@ -787,15 +1380,21 @@ export function classifyPrecipitationPhase(params: {
     deltaTF,
     rainRateInHr,
     dewPointDelta1HrF,
+    dewPointDelta3HrF = 0,
+    tempDelta3HrF = 0,
     rainAccum12HrIn,
     rawAvgWindMph,
+    est10mAvgWindMph,
     isHapticPrecipOnsetActive,
     isDewPointSpreadNarrowing,
     isValleyColdPool,
     isColdAirAdvection = false,
     frontalBoundary,
+    windDirectionDeg,
     pressureDelta3HrInHg,
+    pressureDelta1HrInHg = 0,
     solarRadiationWm2,
+    skyCover,
     siteCalibration = DEFAULT_SITE_CALIBRATION,
   } = params;
 
@@ -846,11 +1445,52 @@ export function classifyPrecipitationPhase(params: {
   const activeFeelsLikeOffsetF = isColdPoolActive ? basin.feelsLikeOffsetF : 0;
   const effectiveSurfaceTempF = airTempF - activeBasinCoolingF * 0.65;
 
-  // Determine physical cooling regime (Stage 1 replaces 'Well-Mixed Boundary Layer' with Active Valley Inversion)
+  // Ground Fog / Active Fog evaluation
+  const fogRisk =
+    !isActivePrecip &&
+    (isStage2Saturation ||
+      spreadF <= 2.0 ||
+      (rawAvgWindMph <= 5.5 &&
+        solarRadiationWm2 < 120 &&
+        (spreadF <= basin.fogSpreadThresholdF || cloudBaseFt < 650)));
+  const isActiveFog = !isActivePrecip && (spreadF <= 2.0 || fogRisk);
+
+  // 4-State Boundary Layer classification (exact Android parity):
+  // 1. Saturated / Fog Layer (Spread <= 2.0°F or Active Fog / Active Precip)
+  // 2. Surface Cold-Pool Inversion (Valley Cold Pool active with radiational cooling)
+  // 3. Capped / Stable Layer (Nighttime or Overcast with Raw Avg < 5.0 mph and Spread > 2.0°F)
+  // 4. Well-Mixed Boundary Layer (Daytime solar >= 50 W/m² or breezy mixing Raw >= 5.0 / 10m >= 8.0 mph)
+  const resolved10mAvg =
+    est10mAvgWindMph ??
+    estimateOpenTerrainWind(rawAvgWindMph, rawAvgWindMph, windDirectionDeg, 1.0, siteCalibration, true)
+      .estSustainedMph;
+  const isNightOrDark = skyCover ? skyCover.isNight : solarRadiationWm2 < 25;
+  const isOvercastSky = skyCover
+    ? !skyCover.isNight && (skyCover.clearSkyRatio ?? 1) < 0.45
+    : false;
+  const isBreezyMixed = rawAvgWindMph >= 5.0 || resolved10mAvg >= 8.0;
+
+  let boundaryLayerState: BoundaryLayerState;
+  if (spreadF <= 2.0 || isActiveFog || isActivePrecip) {
+    boundaryLayerState = BoundaryLayerState.SATURATED_FOG_LAYER;
+  } else if (isColdPoolActive) {
+    boundaryLayerState = BoundaryLayerState.SURFACE_COLD_POOL_INVERSION;
+  } else if ((isNightOrDark || isOvercastSky) && rawAvgWindMph < 5.0 && spreadF > 2.0 && !isBreezyMixed) {
+    boundaryLayerState = BoundaryLayerState.CAPPED_STABLE_LAYER;
+  } else if (solarRadiationWm2 >= 50 || isBreezyMixed) {
+    boundaryLayerState = BoundaryLayerState.WELL_MIXED_BOUNDARY_LAYER;
+  } else {
+    boundaryLayerState =
+      rawAvgWindMph < 5.0 && spreadF > 2.0
+        ? BoundaryLayerState.CAPPED_STABLE_LAYER
+        : BoundaryLayerState.WELL_MIXED_BOUNDARY_LAYER;
+  }
+  const boundaryLayerLabel = boundaryLayerLabelForState(boundaryLayerState);
+
+  // Determine physical cooling regime synced with the 4-state boundary layer
   let coolingRegime: CoolingRegime;
   let coolingRegimeLabel: string;
   if (isActivePrecip) {
-    // Strictly suppress false 'Clear Radiational Cooling' during active haptic rain
     coolingRegime = CoolingRegime.SATURATED_EVAPORATIVE;
     coolingRegimeLabel =
       deltaTF >= 2.0 ? 'Evaporative Precip Cooling' : 'Saturated / Evaporative Cooling';
@@ -859,25 +1499,20 @@ export function classifyPrecipitationPhase(params: {
     coolingRegimeLabel = 'Valley Cold Pool • Fog / Frost Risk';
   } else if (isColdPoolActive) {
     coolingRegime = CoolingRegime.VALLEY_COLD_POOL;
-    coolingRegimeLabel = 'Active Valley Inversion';
+    coolingRegimeLabel = 'Surface Cold-Pool Inversion';
   } else if (isColdAirAdvection) {
     coolingRegime = CoolingRegime.COLD_AIR_ADVECTION;
     coolingRegimeLabel = 'Post-Frontal Cold Advection';
-  } else if (solarRadiationWm2 < 25 && rawAvgWindMph <= 5.5 && spreadF <= 4.5) {
+  } else if (boundaryLayerState === BoundaryLayerState.SATURATED_FOG_LAYER) {
+    coolingRegime = CoolingRegime.SATURATED_EVAPORATIVE;
+    coolingRegimeLabel = 'Saturated / Fog Layer';
+  } else if (boundaryLayerState === BoundaryLayerState.CAPPED_STABLE_LAYER) {
     coolingRegime = CoolingRegime.RADIATIONAL_COOLING;
-    coolingRegimeLabel = 'Clear Radiational Cooling';
+    coolingRegimeLabel = 'Capped / Stable Layer';
   } else {
     coolingRegime = CoolingRegime.MIXED_BOUNDARY;
     coolingRegimeLabel = 'Well-Mixed Boundary Layer';
   }
-
-  // Ground Fog / Radiation Fog sensitivity (escalated in Stage 2 saturation <= 4.0°F)
-  const fogRisk =
-    !isActivePrecip &&
-    (isStage2Saturation ||
-      (rawAvgWindMph <= 5.5 &&
-        solarRadiationWm2 < 120 &&
-        (spreadF <= basin.fogSpreadThresholdF || cloudBaseFt < 650)));
 
   // Surface Hazard (Black Ice / Frost) scaled proportionally by Valley Cold Pool depth
   let surfaceHazard = SurfaceHazardRisk.NONE;
@@ -895,7 +1530,17 @@ export function classifyPrecipitationPhase(params: {
     surfaceHazard = SurfaceHazardRisk.FROST;
   }
 
-  // Effective thermal profile incorporating Valley Cold Pool offset for freezing/wintry phase risk
+  // Refined Cold-Pool P-Type Warm-Nose Gate:
+  // Only escalate sub-freezing cold pools (Air Temp <= 32.0°F) to Freezing Rain / Glaze when paired
+  // with falling barometric pressure (<= -0.03 inHg/3h or <= -0.02 inHg/1h) OR active warm-air /
+  // moisture advection (Dew Point rising >= +2.0°F/3h or warming toward 32°F under E/NE/SE damming flow).
+  const isDammingFlow = isAngleInSector(windDirectionDeg, 22.5, 157.5); // NNE / NE / E / SE
+  const hasFallingPressure = pressureDelta3HrInHg <= -0.03 || pressureDelta1HrInHg <= -0.02;
+  const hasWarmMoistAdvection =
+    dewPointDelta3HrF >= 2.0 ||
+    (isDammingFlow && tempDelta3HrF >= 1.5 && airTempF <= 32.0 && airTempF >= 24.0);
+  const warmNoseGateOpen = hasFallingPressure || hasWarmMoistAdvection;
+
   const coldPoolTrappingActive =
     basin.enabled &&
     (isColdPoolActive || (airTempF <= 33.5 && rawAvgWindMph <= basin.effectiveCalmWindMph));
@@ -910,11 +1555,15 @@ export function classifyPrecipitationPhase(params: {
   let isWintryPotential = false;
   let isFreezingPotential = false;
 
-  if (phaseAirTempF <= 32.0 && wetBulbTempF > 32.5 && coldPoolTrappingActive) {
-    potentialPhaseLabel = 'Freezing Rain Risk';
+  if (
+    airTempF <= 32.0 &&
+    warmNoseGateOpen &&
+    (coldPoolTrappingActive || wetBulbTempF > 32.0 || isDammingFlow)
+  ) {
+    potentialPhaseLabel = 'Freezing Rain / Glaze';
     isWintryPotential = true;
     isFreezingPotential = true;
-  } else if (phaseAirTempF <= 32.5 && phaseWetBulbF <= 31.8) {
+  } else if (phaseAirTempF <= 32.5 && phaseWetBulbF <= 32.0) {
     potentialPhaseLabel = 'Snow / Freezing Profile';
     isWintryPotential = true;
     isFreezingPotential = true;
@@ -936,14 +1585,20 @@ export function classifyPrecipitationPhase(params: {
   const buildTransitionForecast = (): string => {
     const sentences: string[] = [];
 
-    if (potentialPhaseLabel === 'Freezing Rain Risk') {
+    if (potentialPhaseLabel === 'Freezing Rain / Glaze') {
       sentences.push(
-        `Sub-freezing surface pool (${airTempF.toFixed(1)}°F) trapped beneath an elevated warm nose (Tw ${wetBulbTempF.toFixed(1)}°F) creates immediate glaze / freezing rain hazard.`
+        `Sub-freezing cold pool (${airTempF.toFixed(1)}°F) with active warm-nose / overrunning signature (${hasFallingPressure ? `falling ${pressureDelta3HrInHg.toFixed(2)} inHg/3h` : 'warm-air/moisture advection'}) creates Freezing Rain / Glaze hazard.`
       );
     } else if (potentialPhaseLabel === 'Snow / Freezing Profile') {
-      sentences.push(
-        `Sub-freezing column (Air ${airTempF.toFixed(1)}°F, Wet Bulb ${wetBulbTempF.toFixed(1)}°F) supports snow or frozen accumulation with black-ice hazard on untreated surfaces.`
-      );
+      if (airTempF <= 32.0 && !warmNoseGateOpen && !isActivePrecip) {
+        sentences.push(
+          `Clear / steady-pressure sub-freezing column (Air ${airTempF.toFixed(1)}°F, Wet Bulb ${wetBulbTempF.toFixed(1)}°F) supports frost/freeze or snow profile — no warm-nose glaze advection detected.`
+        );
+      } else {
+        sentences.push(
+          `Sub-freezing column (Air ${airTempF.toFixed(1)}°F, Wet Bulb ${wetBulbTempF.toFixed(1)}°F) supports snow or frozen accumulation with black-ice hazard on untreated surfaces.`
+        );
+      }
     } else if (potentialPhaseLabel === 'Wintry Mix / Sleet Risk') {
       sentences.push(
         `Marginal wintry profile (Air ${airTempF.toFixed(1)}°F, Wet Bulb ${wetBulbTempF.toFixed(1)}°F). Evaporative cooling potential (ΔT ${deltaTF.toFixed(1)}°F) can pull near-surface temperatures toward freezing during heavier bursts.`
@@ -960,7 +1615,7 @@ export function classifyPrecipitationPhase(params: {
 
     if (isActivePrecip) {
       sentences.push(
-        `Active haptic rain (${rainRateInHr.toFixed(2)} in/hr) places the surface in saturated / evaporative cooling mode (clear-sky radiational cooling suppressed).`
+        `Active haptic rain (${rainRateInHr.toFixed(2)} in/hr) places the surface in ${boundaryLayerLabel} mode.`
       );
     } else if (isStage2Saturation) {
       sentences.push(
@@ -968,7 +1623,11 @@ export function classifyPrecipitationPhase(params: {
       );
     } else if (isColdPoolActive) {
       sentences.push(
-        `Stage 1 Active Valley Inversion (GPS Δz +${Math.round(basin.reliefFt)} ft / +${Math.round(basin.reliefMeters)} m): calm night winds (${rawAvgWindMph.toFixed(1)} mph) are pooling dense cold air in the basin (-${activeFeelsLikeOffsetF.toFixed(1)}°F microclimate offset). Escalates to Fog/Frost Risk if spread drops ≤ ${basin.effectiveDewPointSpreadF.toFixed(1)}°F.`
+        `Stage 1 Surface Cold-Pool Inversion (GPS Δz +${Math.round(basin.reliefFt)} ft / +${Math.round(basin.reliefMeters)} m): calm night winds (${rawAvgWindMph.toFixed(1)} mph) are pooling dense cold air in the basin (-${activeFeelsLikeOffsetF.toFixed(1)}°F microclimate offset). Escalates to Fog/Frost Risk if spread drops ≤ ${basin.effectiveDewPointSpreadF.toFixed(1)}°F.`
+      );
+    } else if (boundaryLayerState === BoundaryLayerState.CAPPED_STABLE_LAYER) {
+      sentences.push(
+        `Capped / Stable Layer (${isOvercastSky ? 'overcast' : 'nocturnal'} light winds ${rawAvgWindMph.toFixed(1)} mph, spread ${spreadF.toFixed(1)}°F) limits vertical mixing.`
       );
     } else if (basin.enabled) {
       sentences.push(
@@ -1009,16 +1668,16 @@ export function classifyPrecipitationPhase(params: {
         : surfaceHazard === SurfaceHazardRisk.FROST
         ? isColdPoolActive
           ? `Valley Cold Pool • Fog / Frost Risk (Δz ${Math.round(basin.reliefFt)} ft · T ${airTempF.toFixed(1)}°F, Td ${dewPointF.toFixed(1)}°F)`
-          : `Clear radiational cooling (T ${airTempF.toFixed(1)}°F, Td ${dewPointF.toFixed(1)}°F) supports surface frost`
+          : `${boundaryLayerLabel} (T ${airTempF.toFixed(1)}°F, Td ${dewPointF.toFixed(1)}°F) supports surface frost`
         : isStage2Saturation
         ? `Valley Cold Pool • Fog / Frost Risk (Δz ${Math.round(basin.reliefFt)} ft · Spread ${spreadF.toFixed(1)}°F)`
         : isColdPoolActive
-        ? `Active Valley Inversion (Δz ${Math.round(basin.reliefFt)} ft · Calm ${rawAvgWindMph.toFixed(1)} mph · Spread ${spreadF.toFixed(1)}°F)`
-        : fogRisk
-        ? `${coolingRegimeLabel} · Spread ${spreadF.toFixed(1)}°F supports ground fog`
-        : pressureDelta3HrInHg <= -0.06
-        ? `Falling pressure (${pressureDelta3HrInHg.toFixed(2)} inHg / 3h) — dry ahead of approaching front`
-        : `${coolingRegimeLabel} · Dew point spread ${spreadF.toFixed(1)}°F`;
+        ? `Surface Cold-Pool Inversion (Δz ${Math.round(basin.reliefFt)} ft · Calm ${rawAvgWindMph.toFixed(1)} mph · Spread ${spreadF.toFixed(1)}°F)`
+        : isActiveFog
+        ? `${boundaryLayerLabel} · Spread ${spreadF.toFixed(1)}°F supports ground fog`
+        : pressureDelta3HrInHg <= -0.03
+        ? `Falling pressure (${pressureDelta3HrInHg.toFixed(2)} inHg / 3h) · ${boundaryLayerLabel}`
+        : `${boundaryLayerLabel} · Dew point spread ${spreadF.toFixed(1)}°F`;
 
     return {
       activePhase: PrecipitationPhase.DRY,
@@ -1027,12 +1686,16 @@ export function classifyPrecipitationPhase(params: {
       potentialPhaseLabel,
       isWintryPotential,
       isFreezingPotential,
+      warmNoseGateOpen,
+      boundaryLayerState,
+      boundaryLayerLabel,
       coolingRegime,
       coolingRegimeLabel,
       valleyColdPoolStage,
       valleyColdPoolBadgeLabel,
       dewPointSpreadF: spreadF,
       fogRisk,
+      isActiveFog,
       basinReliefFt: basin.reliefFt,
       basinCoolingOffsetF: activeBasinCoolingF,
       valleyFeelsLikeOffsetF: activeFeelsLikeOffsetF,
@@ -1049,12 +1712,16 @@ export function classifyPrecipitationPhase(params: {
     potentialPhaseLabel,
     isWintryPotential,
     isFreezingPotential,
+    warmNoseGateOpen,
+    boundaryLayerState,
+    boundaryLayerLabel,
     coolingRegime,
     coolingRegimeLabel,
     valleyColdPoolStage: ValleyColdPoolStage.INACTIVE,
     valleyColdPoolBadgeLabel: null,
     dewPointSpreadF: spreadF,
     fogRisk: false,
+    isActiveFog: false,
     basinReliefFt: basin.reliefFt,
     basinCoolingOffsetF: 0,
     valleyFeelsLikeOffsetF: 0,
@@ -1063,18 +1730,23 @@ export function classifyPrecipitationPhase(params: {
     transitionForecast,
   };
 
-  if (phaseAirTempF <= 32.0 && wetBulbTempF > 32.5 && coldPoolTrappingActive) {
+  // Warm-Nose Gate strictly required for Freezing Rain / Glaze
+  if (
+    airTempF <= 32.0 &&
+    warmNoseGateOpen &&
+    (coldPoolTrappingActive || wetBulbTempF > 32.0 || isDammingFlow)
+  ) {
     return {
       ...baseFields,
       activePhase: PrecipitationPhase.FREEZING_RAIN,
-      label: 'Freezing Rain',
+      label: 'Freezing Rain / Glaze',
       shortLabel: 'FZRA',
       surfaceHazard: SurfaceHazardRisk.BLACK_ICE,
-      rationale: `Valley Cold Pool (Δz ${Math.round(basin.reliefFt)} ft) trapping sub-freezing surface air (${airTempF.toFixed(1)}°F) beneath warm nose (Tw ${wetBulbTempF.toFixed(1)}°F)`,
+      rationale: `Sub-freezing surface (${airTempF.toFixed(1)}°F) beneath active warm-nose advection / falling pressure (Tw ${wetBulbTempF.toFixed(1)}°F)`,
     };
   }
 
-  if (phaseAirTempF <= 32.2 && phaseWetBulbF <= 31.8) {
+  if (phaseAirTempF <= 32.2 && phaseWetBulbF <= 32.0) {
     return {
       ...baseFields,
       activePhase: PrecipitationPhase.SNOW,
@@ -1136,6 +1808,12 @@ export function resolveStormConditionLevel(params: {
   liveRainRateInHr: number;
   isHapticPrecipOnsetActive: boolean;
   frontalRegime?: FrontalRegime;
+  squallLineActive?: boolean;
+  lowLevelShearWatchActive?: boolean;
+  heavyRainWatchActive?: boolean;
+  elevatedWindWatchActive?: boolean;
+  gustyConditionsActive?: boolean;
+  approachingSystemActive?: boolean;
 }): StormConditionLevel {
   const {
     gustTriggered,
@@ -1145,28 +1823,45 @@ export function resolveStormConditionLevel(params: {
     liveRainRateInHr,
     isHapticPrecipOnsetActive,
     frontalRegime = FrontalRegime.NONE,
+    squallLineActive = false,
+    lowLevelShearWatchActive = false,
+    heavyRainWatchActive = false,
+    elevatedWindWatchActive = false,
+    gustyConditionsActive = false,
+    approachingSystemActive = false,
   } = params;
 
+  // Tier 1: Severe Alerts
   if (
     gustTriggered ||
     lightningTriggered ||
-    phaseAnalysis.activePhase === PrecipitationPhase.FREEZING_RAIN ||
-    phaseAnalysis.surfaceHazard === SurfaceHazardRisk.BLACK_ICE
+    squallLineActive ||
+    lowLevelShearWatchActive ||
+    phaseAnalysis.activePhase === PrecipitationPhase.FREEZING_RAIN
   ) {
     return StormConditionLevel.WARNING;
   }
 
+  // Tier 2: Watches & Incoming Systems
   if (
+    heavyRainWatchActive ||
+    elevatedWindWatchActive ||
+    gustyConditionsActive ||
+    approachingSystemActive ||
     pressureFallWatchActive ||
-    frontalRegime === FrontalRegime.ACTIVE_STORM_FRONT ||
+    isFrontalPassageRegime(frontalRegime) ||
     liveRainRateInHr >= 0.01 ||
-    isHapticPrecipOnsetActive ||
-    phaseAnalysis.surfaceHazard === SurfaceHazardRisk.FROST ||
-    phaseAnalysis.fogRisk
+    isHapticPrecipOnsetActive
   ) {
     return StormConditionLevel.WATCH;
   }
 
+  // Tier 3: Advisories (Active Fog Advisory)
+  if (phaseAnalysis.isActiveFog || phaseAnalysis.fogRisk) {
+    return StormConditionLevel.ADVISORY;
+  }
+
+  // Tier 4: All Clear (with any co-active surface hazards surfaced as pills + marquee subtext)
   return StormConditionLevel.QUIET;
 }
 
@@ -1189,6 +1884,11 @@ export function buildStormSummary(params: {
   allObservations24h: StormObservation[];
   interval: StormInterval;
   siteCalibration?: SiteCalibrationConfig;
+  openTerrainTrim?: number;
+  latitudeDeg?: number | null;
+  longitudeDeg?: number | null;
+  elevationMeters?: number | null;
+  timezoneId?: string;
   recentStrikes: LightningStrikeEvent[];
   lastPrecipOnsetMs: number | null;
   nowMs?: number;
@@ -1197,6 +1897,11 @@ export function buildStormSummary(params: {
     allObservations24h,
     interval,
     siteCalibration = DEFAULT_SITE_CALIBRATION,
+    openTerrainTrim = 1.0,
+    latitudeDeg = null,
+    longitudeDeg = null,
+    elevationMeters = siteCalibration.stationElevationMeters ?? null,
+    timezoneId = '',
     recentStrikes,
     lastPrecipOnsetMs,
     nowMs = Date.now(),
@@ -1253,7 +1958,6 @@ export function buildStormSummary(params: {
 
   for (const o of filtered) {
     if (o.lightningCount > 0 && o.lightningAvgDistanceMi != null && o.lightningAvgDistanceMi > 0) {
-      // Avoid duplicating if a live evt_strike already exists within +/- 65s of this 1-min obs_st bucket
       const hasMatchingLive = liveStrikesInWindow.some(
         (s) => Math.abs(s.timestampMs - o.timestampMs) <= 65_000
       );
@@ -1276,6 +1980,9 @@ export function buildStormSummary(params: {
   const totalStrikes = Math.max(lightningStrikeCount, mergedStrikes.length);
 
   const rainAccum12HrIn = obs12h.reduce((acc, o) => acc + o.rainIntervalIn, 0);
+  const rainAccum1HrIn = allObservations24h
+    .filter((o) => o.timestampMs >= nowMs - 3600_000)
+    .reduce((acc, o) => acc + o.rainIntervalIn, 0);
   const latest = filtered[filtered.length - 1] ?? allObservations24h[allObservations24h.length - 1];
   const earliest = filtered[0];
 
@@ -1290,31 +1997,53 @@ export function buildStormSummary(params: {
   const isHapticPrecipOnsetActive =
     lastPrecipOnsetMs !== null && nowMs - lastPrecipOnsetMs <= 10 * 60_000;
   const isActiveHapticRain = liveRainRateInHr >= 0.008 || isHapticPrecipOnsetActive;
+  const heavyRainWatchActive = liveRainRateInHr >= 0.30 || rainAccum1HrIn >= 0.40;
 
-  // 3-hour pressure delta
-  const threeHrAgo = nowMs - 3 * 3600_000;
+  // Multi-window barometric deltas (3h, 1h, 30m)
+  const refTimeMs = latest?.timestampMs ?? nowMs;
   const obs3hRef = allObservations24h.find(
-    (o) => o.timestampMs >= threeHrAgo - 15 * 60_000 && o.pressureInHg > 20
+    (o) => o.timestampMs >= refTimeMs - 3 * 3600_000 - 15 * 60_000 && o.pressureInHg > 20
   );
+  const obs1hRefP = allObservations24h.find(
+    (o) => o.timestampMs >= refTimeMs - 3600_000 - 10 * 60_000 && o.pressureInHg > 20
+  );
+
   const pressureDelta3HrInHg =
     latest && latest.pressureInHg > 20 && obs3hRef && obs3hRef.pressureInHg > 20
       ? latest.pressureInHg - obs3hRef.pressureInHg
       : 0;
+  const pressureDelta1HrInHg =
+    latest && latest.pressureInHg > 20 && obs1hRefP && obs1hRefP.pressureInHg > 20
+      ? latest.pressureInHg - obs1hRefP.pressureInHg
+      : 0;
 
-  // Temp delta over selected interval
+  // Temp deltas (window, 3h)
   const tempDeltaF =
     latest?.airTempF != null && earliest?.airTempF != null
       ? latest.airTempF - earliest.airTempF
       : 0;
+  const obs3hTempRef = allObservations24h.find(
+    (o) => o.timestampMs >= refTimeMs - 3 * 3600_000 - 15 * 60_000 && o.airTempF != null
+  );
+  const tempDelta3HrF =
+    latest?.airTempF != null && obs3hTempRef?.airTempF != null
+      ? latest.airTempF - obs3hTempRef.airTempF
+      : 0;
 
-  // Dew point 1h delta & narrowing check
-  const oneHrAgo = nowMs - 3600_000;
+  // Dew point 1h & 3h deltas + narrowing check
   const obs1hRef = allObservations24h.find(
-    (o) => o.timestampMs >= oneHrAgo - 10 * 60_000 && o.dewPointF != null
+    (o) => o.timestampMs >= refTimeMs - 3600_000 - 10 * 60_000 && o.dewPointF != null
+  );
+  const obs3hDpRef = allObservations24h.find(
+    (o) => o.timestampMs >= refTimeMs - 3 * 3600_000 - 15 * 60_000 && o.dewPointF != null
   );
   const dewPointDelta1HrF =
     latest?.dewPointF != null && obs1hRef?.dewPointF != null
       ? latest.dewPointF - obs1hRef.dewPointF
+      : 0;
+  const dewPointDelta3HrF =
+    latest?.dewPointF != null && obs3hDpRef?.dewPointF != null
+      ? latest.dewPointF - obs3hDpRef.dewPointF
       : 0;
 
   const currentSpread =
@@ -1325,22 +2054,87 @@ export function buildStormSummary(params: {
       : currentSpread;
   const isDewPointSpreadNarrowing = currentSpread <= 6.0 && prevSpread - currentSpread >= 1.5;
 
-  // Multi-window Cold Front & Air-Mass Boundary Detector
-  const frontalBoundary = analyzeFrontalBoundary({
-    windowObservations: filtered,
-    interval,
-    pressureDelta3HrInHg,
+  // Winter-aware sky cover & continuous overcast duration (15+ min gate)
+  const latestSkyCover =
+    latest != null
+      ? estimateSkyCover({
+          solarRadiationWm2: latest.solarRadiationWm2 ?? 0,
+          timestampMs: latest.timestampMs,
+          latitudeDeg,
+          longitudeDeg,
+          timezoneId,
+          elevationMeters,
+        })
+      : { label: 'Night', clearSkyRatio: null, isNight: true };
+
+  const overcastContinuousMinutes = computeContinuousOvercastMinutes({
+    allObservations24h,
+    latitudeDeg,
+    longitudeDeg,
+    elevationMeters,
+    timezoneId,
   });
 
-  // Two-Stage Valley Cold Pool evaluation (Stage 1: night/twilight <25 W/m² & calm <=5.5 mph regardless of spread;
-  // Stage 2: Stage 1 + spread <= 4.0°F; strictly suppressed during active haptic rain)
+  const currentCloudBaseFt = Math.max(0, Math.round((Math.max(0, currentSpread) / 4.4) * 1000));
+
+  // Day & Night Approaching System Detector
+  const approachingSystem =
+    latest != null
+      ? evaluateApproachingSystem({
+          pressureDelta3HrInHg,
+          pressureDelta1HrInHg,
+          dewPointSpreadF: Math.max(0, currentSpread),
+          cloudBaseFt: currentCloudBaseFt,
+          overcastContinuousMinutes,
+          skyCover: latestSkyCover,
+          timestampMs: latest.timestampMs,
+          timezoneId,
+        })
+      : { ...EMPTY_APPROACHING_SYSTEM };
+
+  // Sheltered-station Squall Line / Gust Front & Gusty Conditions / Low-Level Shear Watch
+  const squallLine = evaluateSquallLine({
+    allObservations24h,
+    openTerrainTrim,
+    siteCalibration,
+    nowMs: refTimeMs,
+  });
+
+  const gustyConditions = evaluateGustyConditions({
+    allObservations24h,
+    openTerrainTrim,
+    siteCalibration,
+    windShift30mDeg: squallLine.windShift30mDeg,
+    nowMs: refTimeMs,
+  });
+
+  // Complete 6-type Frontal & Air-Mass Boundary Detector
+  const isOvercastNow =
+    overcastContinuousMinutes >= 15 ||
+    (!latestSkyCover.isNight && (latestSkyCover.clearSkyRatio ?? 1) < 0.45);
+  const isWetNow = isActiveHapticRain || rainAccumIn >= 0.01 || currentSpread <= 4.0;
+
+  const frontalBoundary = analyzeFrontalBoundary({
+    windowObservations: filtered,
+    allObservations24h,
+    interval,
+    pressureDelta3HrInHg,
+    pressureDelta1HrInHg,
+    openTerrainTrim,
+    siteCalibration,
+    isOvercast: isOvercastNow,
+    isWetConditions: isWetNow,
+    approachingSystem,
+  });
+
+  // Two-Stage Valley Cold Pool evaluation
   const coldPoolEval =
     latest != null
       ? evaluateValleyColdPoolStage({
           siteCalibration,
           solarRadiationWm2: latest.solarRadiationWm2 ?? 0,
           sustainedWindMph: latest.avgMph,
-          dewPointSpreadF: currentSpread,
+          dewPointSpreadF: Math.max(0, currentSpread),
           isActiveHapticRain,
         })
       : { stage: ValleyColdPoolStage.INACTIVE, basin: computeValleyBasinSensitivity(siteCalibration) };
@@ -1348,10 +2142,12 @@ export function buildStormSummary(params: {
   const valleyColdPoolStage = coldPoolEval.stage;
   const isValleyColdPool = valleyColdPoolStage !== ValleyColdPoolStage.INACTIVE;
 
-  // Cold Air Advection detection (falling temp + brisk wind + rising pressure OR active post-frontal drop)
+  // Cold Air Advection detection
   const isColdAirAdvection =
     (tempDeltaF <= -4.0 && (latest?.avgMph ?? 0) >= 8.0 && pressureDelta3HrInHg >= 0.03) ||
-    (frontalBoundary.regime === FrontalRegime.ACTIVE_STORM_FRONT && tempDeltaF <= -3.0);
+    ((frontalBoundary.regime === FrontalRegime.COLD_FRONT ||
+      frontalBoundary.regime === FrontalRegime.DRY_FRONT) &&
+      tempDeltaF <= -3.0);
 
   return {
     interval,
@@ -1364,12 +2160,20 @@ export function buildStormSummary(params: {
     rainAccumIn,
     rainAccum12HrIn,
     calibratedRainAccumBaseIn,
+    pressureDelta1HrInHg,
     pressureDelta3HrInHg,
+    pressureDelta30mInHg: squallLine.pressureDelta30mInHg,
     tempDeltaF,
+    tempDelta30mF: squallLine.tempDelta30mF,
+    tempDelta3HrF,
     dewPointDelta1HrF,
+    dewPointDelta3HrF,
     dewPointDeltaWindowF: frontalBoundary.dewPointDeltaF,
+    windShift30mDeg: squallLine.windShift30mDeg,
+    overcastContinuousMinutes,
     isHapticPrecipOnsetActive,
     isActiveHapticRain,
+    heavyRainWatchActive,
     isDewPointSpreadNarrowing,
     isValleyColdPool,
     valleyColdPoolStage,
@@ -1377,6 +2181,9 @@ export function buildStormSummary(params: {
     valleyFeelsLikeOffsetF: isValleyColdPool ? coldPoolEval.basin.feelsLikeOffsetF : 0,
     isColdAirAdvection,
     frontalBoundary,
+    approachingSystem,
+    squallLine,
+    gustyConditions,
     hasConfirmedLightning: totalStrikes > 0 && closestStrikeMi !== null,
     lightningStrikeCount: totalStrikes,
     closestStrikeMi,

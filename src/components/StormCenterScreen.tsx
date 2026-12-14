@@ -12,11 +12,13 @@ import {
   Wind,
 } from 'lucide-react';
 import {
+  BoundaryLayerState,
   FrontalRegime,
   PrecipitationPhase,
   StormInterval,
   StormTelemetrySummary,
   SurfaceHazardRisk,
+  SynopticPressureRegime,
   TempestPreferences,
   ValleyColdPoolStage,
   WindRoseMetric,
@@ -27,6 +29,8 @@ import {
   analyzeLightningTrajectory,
   classifyPrecipitationPhase,
   estimateSkyCover,
+  isFrontalPassageRegime,
+  resolveSynopticPressureRegime,
   surfaceHazardCompactLabel,
 } from '../engine/meteorology';
 import {
@@ -37,7 +41,6 @@ import {
   formatWindValue,
   windUnitLabel,
 } from '../engine/units';
-import { StormConditionStatusBanner } from './StormConditionStatusBanner';
 import { LightningRadarChart, PressureDewPointChart, WindHistoryChart } from './TelemetryCharts';
 import { WindRoseCard } from './WindRoseCard';
 
@@ -164,6 +167,48 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
     [stormSummary.recentStrikes]
   );
 
+  const resolvedElevationMeters =
+    stationConnection.elevationMeters ?? siteCalibration.stationElevationMeters ?? null;
+
+  const skyCover = useMemo(
+    () =>
+      estimateSkyCover({
+        solarRadiationWm2: telemetry.solarRadiationWm2,
+        timestampMs: telemetry.lastUpdatedMs || Date.now(),
+        latitudeDeg: stationConnection.latitudeDeg,
+        longitudeDeg: stationConnection.longitudeDeg,
+        timezoneId: stationConnection.timezoneId,
+        elevationMeters: resolvedElevationMeters,
+      }),
+    [
+      telemetry.solarRadiationWm2,
+      telemetry.lastUpdatedMs,
+      stationConnection.latitudeDeg,
+      stationConnection.longitudeDeg,
+      stationConnection.timezoneId,
+      resolvedElevationMeters,
+    ]
+  );
+
+  const estLive10mAvgMph = useMemo(
+    () =>
+      estimateOpenTerrainWind(
+        telemetry.windAvg1mMph,
+        telemetry.windGustMph,
+        telemetry.windDirectionDeg,
+        openTerrainTrim,
+        siteCalibration,
+        true
+      ).estSustainedMph,
+    [
+      telemetry.windAvg1mMph,
+      telemetry.windGustMph,
+      telemetry.windDirectionDeg,
+      openTerrainTrim,
+      siteCalibration,
+    ]
+  );
+
   const phaseAnalysis = useMemo(
     () =>
       classifyPrecipitationPhase({
@@ -173,11 +218,14 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
         deltaTF: telemetry.deltaTF,
         rainRateInHr: stormSummary.liveRainRateInHr,
         dewPointDelta1HrF: stormSummary.dewPointDelta1HrF,
+        dewPointDelta3HrF: stormSummary.dewPointDelta3HrF,
         tempDeltaF: stormSummary.tempDeltaF,
+        tempDelta3HrF: stormSummary.tempDelta3HrF,
         windowLabel: stormSummary.interval,
         solarRadiationWm2: telemetry.solarRadiationWm2,
         rainAccum12HrIn: stormSummary.rainAccum12HrIn,
         rawAvgWindMph: telemetry.windAvg1mMph,
+        est10mAvgWindMph: estLive10mAvgMph,
         isHapticPrecipOnsetActive: stormSummary.isHapticPrecipOnsetActive,
         isDewPointSpreadNarrowing: stormSummary.isDewPointSpreadNarrowing,
         isValleyColdPool: stormSummary.isValleyColdPool,
@@ -185,22 +233,11 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
         frontalBoundary: stormSummary.frontalBoundary,
         windDirectionDeg: telemetry.windDirectionDeg,
         pressureDelta3HrInHg: stormSummary.pressureDelta3HrInHg,
+        pressureDelta1HrInHg: stormSummary.pressureDelta1HrInHg,
+        skyCover,
         siteCalibration,
       }),
-    [telemetry, stormSummary, siteCalibration]
-  );
-
-  const skyCover = useMemo(
-    () =>
-      estimateSkyCover({
-        solarRadiationWm2: telemetry.solarRadiationWm2,
-        cloudBaseStatus: phaseAnalysis.cloudBaseStatus,
-        timestampMs: telemetry.lastUpdatedMs || Date.now(),
-        latitudeDeg: stationConnection.latitudeDeg,
-        longitudeDeg: stationConnection.longitudeDeg,
-        timezoneId: stationConnection.timezoneId,
-      }),
-    [telemetry, phaseAnalysis.cloudBaseStatus, stationConnection]
+    [telemetry, stormSummary, estLive10mAvgMph, skyCover, siteCalibration]
   );
 
   const gustTriggered =
@@ -212,6 +249,30 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
     stormSummary.hasConfirmedLightning &&
     stormSummary.closestStrikeMi != null &&
     stormSummary.closestStrikeMi <= lightningAlertDistanceMi;
+
+  const hasActiveStormAlert =
+    isLive &&
+    (gustTriggered ||
+      lightningTriggered ||
+      stormSummary.squallLine.active ||
+      stormSummary.gustyConditions.lowLevelShearWatchActive ||
+      phaseAnalysis.activePhase === PrecipitationPhase.FREEZING_RAIN);
+
+  const synopticPressure = useMemo(
+    () =>
+      resolveSynopticPressureRegime({
+        pressureInHg: telemetry.pressureInHg,
+        pressureDelta3HrInHg: stormSummary.pressureDelta3HrInHg,
+        hasActiveStormAlert,
+        approachingSystemActive: stormSummary.approachingSystem.active,
+      }),
+    [
+      telemetry.pressureInHg,
+      stormSummary.pressureDelta3HrInHg,
+      hasActiveStormAlert,
+      stormSummary.approachingSystem.active,
+    ]
+  );
 
   const estStormPeak = estimateOpenTerrainWind(
     stormSummary.avgWindMph,
@@ -248,29 +309,44 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
     ? 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/35'
     : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/35';
 
+  const boundaryLayerPillClass = !isLive
+    ? 'bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700'
+    : phaseAnalysis.boundaryLayerState === BoundaryLayerState.SATURATED_FOG_LAYER
+    ? 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 border-indigo-500/35'
+    : phaseAnalysis.boundaryLayerState === BoundaryLayerState.SURFACE_COLD_POOL_INVERSION
+    ? 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/35'
+    : phaseAnalysis.boundaryLayerState === BoundaryLayerState.CAPPED_STABLE_LAYER
+    ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/35'
+    : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/35';
+
   const cloudBasePill = resolveCloudBasePill(isLive ? phaseAnalysis.cloudBaseFt : null);
 
   const phaseTransitionNarrative = isLive
     ? phaseAnalysis.transitionForecast
-    : 'Connect your Tempest station to compute real-time wet-bulb evaporative cooling, freezing transition risk, frontal shifts, and Valley Cold Pool monitoring.';
+    : 'Connect your Tempest station to compute real-time wet-bulb evaporative cooling, freezing transition risk, 4-state boundary layer, frontal shifts, and Valley Cold Pool monitoring.';
 
   const isPhaseWarningTone =
     isLive &&
     (phaseAnalysis.isFreezingPotential ||
       phaseAnalysis.isWintryPotential ||
       phaseAnalysis.surfaceHazard !== SurfaceHazardRisk.NONE ||
-      phaseAnalysis.fogRisk ||
+      phaseAnalysis.isActiveFog ||
       phaseAnalysis.valleyColdPoolStage !== ValleyColdPoolStage.INACTIVE);
 
   const frontal = stormSummary.frontalBoundary;
   const frontalBadgeClass =
-    frontal.regime === FrontalRegime.ACTIVE_STORM_FRONT
+    frontal.regime === FrontalRegime.COLD_FRONT || frontal.regime === FrontalRegime.OCCLUDED_FRONT
       ? 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/35'
-      : frontal.regime === FrontalRegime.QUIET_FRONTAL_SHIFT
+      : frontal.regime === FrontalRegime.WARM_FRONT ||
+        frontal.regime === FrontalRegime.DRY_FRONT ||
+        frontal.regime === FrontalRegime.STATIONARY_BOUNDARY ||
+        frontal.regime === FrontalRegime.FRONTAL_PASSAGE
       ? 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 border-indigo-500/35'
-      : frontal.regime === FrontalRegime.APPROACHING_FRONT
+      : frontal.regime === FrontalRegime.APPROACHING_SYSTEM
       ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/35'
       : 'bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700';
+
+  void isConfigured;
 
   // Stepper handler adjusting Peak Gust threshold cleanly in active unit
   const stepGustThreshold = (deltaDisplayUnit: number) => {
@@ -310,27 +386,6 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
           ))}
         </div>
       </div>
-
-      {/* Synced Storm Condition Status Banner */}
-      <StormConditionStatusBanner
-        summary={stormSummary}
-        phaseAnalysis={phaseAnalysis}
-        rainEventTotalIn={stormSummary.rainAccumIn || telemetry.rainTodayIn}
-        effectivePeakGustMph={stormSummary.committedPeakGustMph}
-        effectivePeakDirectionDeg={stormSummary.peakGustDirectionDeg}
-        openTerrainTrim={openTerrainTrim}
-        rainCalibrationTrim={rainCalibrationTrim}
-        gustTriggered={gustTriggered}
-        lightningTriggered={lightningTriggered}
-        gustThresholdMph={gustThresholdMph}
-        lightningThresholdMi={lightningAlertDistanceMi}
-        unit={windUnit}
-        pressureFallWatchActive={isPressureFallWatchActive}
-        telemetry={telemetry}
-        skyCover={skyCover}
-        siteCalibration={siteCalibration}
-        isConfigured={isConfigured}
-      />
 
       {/* 1. Dedicated Calibrated Rain (Gauge Est.) Card */}
       <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5">
@@ -470,6 +525,13 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            {isLive && (
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold border whitespace-nowrap ${boundaryLayerPillClass}`}
+              >
+                {phaseAnalysis.boundaryLayerLabel}
+              </span>
+            )}
             {isLive && phaseAnalysis.valleyColdPoolBadgeLabel && (
               <span
                 className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold border whitespace-nowrap ${
@@ -481,13 +543,11 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
                 {phaseAnalysis.valleyColdPoolBadgeLabel}
               </span>
             )}
-            {isLive &&
-              phaseAnalysis.fogRisk &&
-              phaseAnalysis.valleyColdPoolStage !== ValleyColdPoolStage.STAGE_2_SATURATION && (
-                <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold border bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/35 whitespace-nowrap">
-                  Ground Fog Risk
-                </span>
-              )}
+            {isLive && phaseAnalysis.isActiveFog && (
+              <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold border bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 border-indigo-500/35 whitespace-nowrap">
+                🌫️ Active Fog
+              </span>
+            )}
             <span
               className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${cloudBasePill.toneClass}`}
             >
@@ -515,12 +575,12 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
               PHASE SHIFT &amp; TRANSITION FORECAST
             </span>
             <span className="text-[10.5px] font-mono text-slate-500 dark:text-slate-400">
-              {isLive ? phaseAnalysis.coolingRegimeLabel : 'Standby'} · Surface:{' '}
+              {isLive ? phaseAnalysis.boundaryLayerLabel : 'Standby'} · Surface:{' '}
               {!isLive
                 ? '--'
                 : phaseAnalysis.surfaceHazard === SurfaceHazardRisk.NONE
-                ? phaseAnalysis.fogRisk
-                  ? 'Fog Risk'
+                ? phaseAnalysis.isActiveFog
+                  ? 'Active Fog'
                   : 'Clear'
                 : surfaceHazardCompactLabel(phaseAnalysis.surfaceHazard)}
             </span>
@@ -651,12 +711,22 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
               </div>
               <span
                 className={`font-mono text-xs font-semibold ${
-                  isLive && isPressureFallWatchActive
+                  isLive && (isPressureFallWatchActive || stormSummary.approachingSystem.active)
                     ? 'text-amber-600 dark:text-amber-400'
+                    : isLive && synopticPressure.regime === SynopticPressureRegime.HIGH_PRESSURE_RIDGE
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : isLive && synopticPressure.regime === SynopticPressureRegime.BROAD_LOW_TROUGH
+                    ? 'text-indigo-600 dark:text-indigo-400'
                     : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
-                {!isLive ? '--' : isPressureFallWatchActive ? 'Fall Watch' : telemetry.pressureTrend}
+                {!isLive
+                  ? '--'
+                  : stormSummary.approachingSystem.active
+                  ? 'Approaching System'
+                  : isPressureFallWatchActive
+                  ? 'Fall Watch'
+                  : synopticPressure.label ?? telemetry.pressureTrend}
               </span>
             </div>
 
@@ -666,14 +736,15 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
                 value={isLive ? `${telemetry.pressureInHg.toFixed(2)} inHg` : '--'}
               />
               <MiniMetric
-                label="3h Pressure Δ"
+                label="3h / 1h Pressure Δ"
                 value={
                   stormSummary.observations.length > 0
-                    ? `${stormSummary.pressureDelta3HrInHg >= 0 ? '+' : ''}${stormSummary.pressureDelta3HrInHg.toFixed(2)} inHg`
+                    ? `${stormSummary.pressureDelta3HrInHg >= 0 ? '+' : ''}${stormSummary.pressureDelta3HrInHg.toFixed(2)} / ${stormSummary.pressureDelta1HrInHg >= 0 ? '+' : ''}${stormSummary.pressureDelta1HrInHg.toFixed(2)} inHg`
                     : '--'
                 }
                 accent={
-                  stormSummary.observations.length > 0 && stormSummary.pressureDelta3HrInHg <= -0.06
+                  stormSummary.observations.length > 0 &&
+                  (stormSummary.approachingSystem.active || stormSummary.pressureDelta3HrInHg <= -0.06)
                     ? 'text-amber-600 dark:text-amber-400'
                     : undefined
                 }
@@ -697,21 +768,38 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
                 accent="text-sky-600 dark:text-sky-400"
               />
             </div>
-            {/* Cold Front & Air-Mass Boundary Detector Readout */}
+
+            {/* Wind Shift, 6-Type Frontal Boundary & Squall Line Detector Readout */}
             <div className="mt-3 rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-3 space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Air-Mass &amp; Cold Front Detector ({stormSummary.interval})
+                  Wind Shift &amp; Frontal Detector ({stormSummary.interval})
                 </span>
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold border whitespace-nowrap ${
-                    stormSummary.observations.length > 0
-                      ? frontalBadgeClass
-                      : 'bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700'
-                  }`}
-                >
-                  {stormSummary.observations.length > 0 ? frontal.label : '--'}
-                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {stormSummary.squallLine.active && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/40">
+                      Squall Line / Gust Front
+                    </span>
+                  )}
+                  {stormSummary.gustyConditions.lowLevelShearWatchActive ? (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/40">
+                      Low-Level Shear Watch
+                    </span>
+                  ) : stormSummary.gustyConditions.active ? (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40">
+                      Gusty {stormSummary.gustyConditions.gustFactor.toFixed(1)}×
+                    </span>
+                  ) : null}
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold border whitespace-nowrap ${
+                      stormSummary.observations.length > 0
+                        ? frontalBadgeClass
+                        : 'bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700'
+                    }`}
+                  >
+                    {stormSummary.observations.length > 0 ? frontal.label : '--'}
+                  </span>
+                </div>
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono-tabular text-slate-600 dark:text-slate-300">
                 <span>
@@ -729,6 +817,12 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
                     : `${frontal.dewPointDeltaF >= 0 ? '+' : ''}${frontal.dewPointDeltaF.toFixed(1)}°F`}
                 </span>
                 <span>
+                  GF:{' '}
+                  {stormSummary.observations.length === 0
+                    ? '--'
+                    : `${stormSummary.gustyConditions.gustFactor.toFixed(1)}×`}
+                </span>
+                <span>
                   Rate:{' '}
                   {stormSummary.observations.length === 0
                     ? '--'
@@ -736,9 +830,15 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
                 </span>
               </div>
               <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-                {stormSummary.observations.length > 0
+                {stormSummary.observations.length === 0
+                  ? 'Connect your Tempest station to monitor air-mass shifts, squall lines, and barometric frontal passages.'
+                  : stormSummary.squallLine.active
+                  ? stormSummary.squallLine.summary
+                  : isFrontalPassageRegime(frontal.regime)
                   ? frontal.summary
-                  : 'Connect your Tempest station to monitor air-mass shifts and barometric frontal passages.'}
+                  : stormSummary.approachingSystem.active
+                  ? stormSummary.approachingSystem.summary
+                  : frontal.summary}
               </p>
             </div>
           </div>

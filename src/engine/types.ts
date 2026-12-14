@@ -117,15 +117,33 @@ export enum SurfaceHazardRisk {
 
 export enum StormConditionLevel {
   QUIET = 'QUIET',
+  ADVISORY = 'ADVISORY',
   WATCH = 'WATCH',
   WARNING = 'WARNING',
 }
 
 export enum FrontalRegime {
   NONE = 'NONE',
-  APPROACHING_FRONT = 'APPROACHING_FRONT',
-  QUIET_FRONTAL_SHIFT = 'QUIET_FRONTAL_SHIFT',
-  ACTIVE_STORM_FRONT = 'ACTIVE_STORM_FRONT',
+  APPROACHING_SYSTEM = 'APPROACHING_SYSTEM',
+  COLD_FRONT = 'COLD_FRONT',
+  WARM_FRONT = 'WARM_FRONT',
+  OCCLUDED_FRONT = 'OCCLUDED_FRONT',
+  DRY_FRONT = 'DRY_FRONT',
+  STATIONARY_BOUNDARY = 'STATIONARY_BOUNDARY',
+  FRONTAL_PASSAGE = 'FRONTAL_PASSAGE',
+}
+
+export enum BoundaryLayerState {
+  SATURATED_FOG_LAYER = 'SATURATED_FOG_LAYER',
+  SURFACE_COLD_POOL_INVERSION = 'SURFACE_COLD_POOL_INVERSION',
+  CAPPED_STABLE_LAYER = 'CAPPED_STABLE_LAYER',
+  WELL_MIXED_BOUNDARY_LAYER = 'WELL_MIXED_BOUNDARY_LAYER',
+}
+
+export enum SynopticPressureRegime {
+  HIGH_PRESSURE_RIDGE = 'HIGH_PRESSURE_RIDGE',
+  BROAD_LOW_TROUGH = 'BROAD_LOW_TROUGH',
+  NEUTRAL = 'NEUTRAL',
 }
 
 export enum CoolingRegime {
@@ -150,11 +168,42 @@ export interface FrontalBoundaryAnalysis {
   fromCardinal: string;
   toCardinal: string;
   dewPointDeltaF: number;
+  tempDeltaF: number;
   pressureRateInHgHr: number;
   pressureTroughDropInHg: number;
   pressureReboundInHg: number;
   hasFallThenRiseInflection: boolean;
   gustSurgeMph: number;
+  oscillationDeg: number;
+  summary: string;
+}
+
+export interface ApproachingSystemAnalysis {
+  active: boolean;
+  blockedBySolarTide: boolean;
+  pressureDelta3HrInHg: number;
+  pressureDelta1HrInHg: number;
+  triggerReason: string | null;
+  summary: string;
+}
+
+export interface SquallLineAnalysis {
+  active: boolean;
+  windShift30mDeg: number;
+  tempDelta30mF: number;
+  pressureDelta30mInHg: number;
+  rawPeakGust30mMph: number;
+  est10mPeakGust30mMph: number;
+  summary: string;
+}
+
+export interface GustyConditionsAnalysis {
+  active: boolean;
+  gustFactor: number;
+  rawPeakGustMph: number;
+  est10mPeakGustMph: number;
+  lowLevelShearWatchActive: boolean;
+  shearDeltaMph: number;
   summary: string;
 }
 
@@ -346,12 +395,20 @@ export interface StormTelemetrySummary {
   rainAccumIn: number;
   rainAccum12HrIn: number;
   calibratedRainAccumBaseIn: number;
+  pressureDelta1HrInHg: number;
   pressureDelta3HrInHg: number;
+  pressureDelta30mInHg: number;
   tempDeltaF: number;
+  tempDelta30mF: number;
+  tempDelta3HrF: number;
   dewPointDelta1HrF: number;
+  dewPointDelta3HrF: number;
   dewPointDeltaWindowF: number;
+  windShift30mDeg: number;
+  overcastContinuousMinutes: number;
   isHapticPrecipOnsetActive: boolean;
   isActiveHapticRain: boolean;
+  heavyRainWatchActive: boolean;
   isDewPointSpreadNarrowing: boolean;
   isValleyColdPool: boolean;
   valleyColdPoolStage: ValleyColdPoolStage;
@@ -359,6 +416,9 @@ export interface StormTelemetrySummary {
   valleyFeelsLikeOffsetF: number;
   isColdAirAdvection: boolean;
   frontalBoundary: FrontalBoundaryAnalysis;
+  approachingSystem: ApproachingSystemAnalysis;
+  squallLine: SquallLineAnalysis;
+  gustyConditions: GustyConditionsAnalysis;
   hasConfirmedLightning: boolean;
   lightningStrikeCount: number;
   closestStrikeMi: number | null;
@@ -378,6 +438,8 @@ export interface SkyCoverEstimate {
   label: string;
   clearSkyRatio: number | null;
   isNight: boolean;
+  solarElevationDeg?: number;
+  clearSkyWm2?: number;
 }
 
 export interface PrecipitationPhaseAnalysis {
@@ -387,12 +449,16 @@ export interface PrecipitationPhaseAnalysis {
   potentialPhaseLabel: string;
   isWintryPotential: boolean;
   isFreezingPotential: boolean;
+  warmNoseGateOpen: boolean;
+  boundaryLayerState: BoundaryLayerState;
+  boundaryLayerLabel: string;
   coolingRegime: CoolingRegime;
   coolingRegimeLabel: string;
   valleyColdPoolStage: ValleyColdPoolStage;
   valleyColdPoolBadgeLabel: string | null;
   dewPointSpreadF: number;
   fogRisk: boolean;
+  isActiveFog: boolean;
   basinReliefFt: number;
   basinCoolingOffsetF: number;
   valleyFeelsLikeOffsetF: number;
@@ -503,12 +569,43 @@ export const EMPTY_FRONTAL_BOUNDARY: FrontalBoundaryAnalysis = {
   fromCardinal: '—',
   toCardinal: '—',
   dewPointDeltaF: 0,
+  tempDeltaF: 0,
   pressureRateInHgHr: 0,
   pressureTroughDropInHg: 0,
   pressureReboundInHg: 0,
   hasFallThenRiseInflection: false,
   gustSurgeMph: 0,
+  oscillationDeg: 0,
   summary: 'Awaiting multi-hour observations to evaluate frontal shifts and barometric inflections.',
+};
+
+export const EMPTY_APPROACHING_SYSTEM: ApproachingSystemAnalysis = {
+  active: false,
+  blockedBySolarTide: false,
+  pressureDelta3HrInHg: 0,
+  pressureDelta1HrInHg: 0,
+  triggerReason: null,
+  summary: 'Barometer steady — no approaching system detected.',
+};
+
+export const EMPTY_SQUALL_LINE: SquallLineAnalysis = {
+  active: false,
+  windShift30mDeg: 0,
+  tempDelta30mF: 0,
+  pressureDelta30mInHg: 0,
+  rawPeakGust30mMph: 0,
+  est10mPeakGust30mMph: 0,
+  summary: 'No squall line or gust front signature.',
+};
+
+export const EMPTY_GUSTY_CONDITIONS: GustyConditionsAnalysis = {
+  active: false,
+  gustFactor: 1.0,
+  rawPeakGustMph: 0,
+  est10mPeakGustMph: 0,
+  lowLevelShearWatchActive: false,
+  shearDeltaMph: 0,
+  summary: 'Steady boundary-layer flow.',
 };
 
 export const EMPTY_STORM_SUMMARY: StormTelemetrySummary = {
@@ -522,12 +619,20 @@ export const EMPTY_STORM_SUMMARY: StormTelemetrySummary = {
   rainAccumIn: 0,
   rainAccum12HrIn: 0,
   calibratedRainAccumBaseIn: 0,
+  pressureDelta1HrInHg: 0,
   pressureDelta3HrInHg: 0,
+  pressureDelta30mInHg: 0,
   tempDeltaF: 0,
+  tempDelta30mF: 0,
+  tempDelta3HrF: 0,
   dewPointDelta1HrF: 0,
+  dewPointDelta3HrF: 0,
   dewPointDeltaWindowF: 0,
+  windShift30mDeg: 0,
+  overcastContinuousMinutes: 0,
   isHapticPrecipOnsetActive: false,
   isActiveHapticRain: false,
+  heavyRainWatchActive: false,
   isDewPointSpreadNarrowing: false,
   isValleyColdPool: false,
   valleyColdPoolStage: ValleyColdPoolStage.INACTIVE,
@@ -535,6 +640,9 @@ export const EMPTY_STORM_SUMMARY: StormTelemetrySummary = {
   valleyFeelsLikeOffsetF: 0,
   isColdAirAdvection: false,
   frontalBoundary: EMPTY_FRONTAL_BOUNDARY,
+  approachingSystem: EMPTY_APPROACHING_SYSTEM,
+  squallLine: EMPTY_SQUALL_LINE,
+  gustyConditions: EMPTY_GUSTY_CONDITIONS,
   hasConfirmedLightning: false,
   lightningStrikeCount: 0,
   closestStrikeMi: null,
