@@ -36,6 +36,25 @@ export function sanitizeAlertMessage(title: string, message: string): string {
     const prefixRe = new RegExp(`^(?:${escaped}\\s*[:\\-–—•]\\s*)+`, 'i');
     cleanMsg = cleanMsg.replace(prefixRe, '').trim();
   }
+
+  // Convert any legacy metric overcast/ceiling readout (e.g. "overcast 431m") strictly to US Imperial feet
+  cleanMsg = cleanMsg.replace(
+    /\bovercast\s+(\d+(?:\.\d+)?)\s*m\b/gi,
+    (_match, metersStr: string) => {
+      const ft = Math.round(Number(metersStr) * 3.28084);
+      return `overcast Est. ${ft.toLocaleString()} ft`;
+    }
+  );
+
+  // Clean legacy redundant 3-hour pressure drop wording (e.g. "with steep drop -0.13 inHg/3h")
+  cleanMsg = cleanMsg
+    .replace(/\s+with\s+steep\s+drop\s+[+-]?\d+(?:\.\d+)?\s*inHg\/3h/gi, ' • steep barometric drop')
+    .replace(/\bsteep\s+drop\s+[+-]?\d+(?:\.\d+)?\s*inHg\/3h/gi, 'steep barometric drop')
+    .replace(/\s+with\s+(moistening\s+spread|low\s+stratus|overcast\s+Est\.)/gi, ' • $1')
+    .replace(/\s+·\s+(moistening\s+spread|low\s+stratus|overcast\s+Est\.|steep\s+barometric\s+drop)/gi, ' • $1')
+    .replace(/\.$/, '')
+    .trim();
+
   if (cleanMsg.length > 0) {
     cleanMsg = cleanMsg.charAt(0).toUpperCase() + cleanMsg.slice(1);
   }

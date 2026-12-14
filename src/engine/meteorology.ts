@@ -864,6 +864,9 @@ export function evaluateApproachingSystem(params: {
   }
 
   const reasons: string[] = [];
+  if (hasSteepDrop) {
+    reasons.push('steep barometric drop');
+  }
   if (hasMoistureOrStratus) {
     reasons.push(
       dewPointSpreadF <= 5.0
@@ -872,10 +875,7 @@ export function evaluateApproachingSystem(params: {
     );
   }
   if (hasSustainedOvercast) {
-    reasons.push(`overcast ${Math.round(overcastContinuousMinutes)}m`);
-  }
-  if (hasSteepDrop && reasons.length === 0) {
-    reasons.push('steep regional pressure drop');
+    reasons.push(`overcast Est. ${cloudBaseFt.toLocaleString()} ft`);
   }
 
   const triggerReason = reasons.join(' • ');

@@ -68,6 +68,64 @@ const GUST_PRESETS_MPH = [
   { label: 'Severe Gust', mph: 45 },
 ];
 
+type AlertFilterCategory = 'all' | 'wind' | 'rain' | 'pressure' | 'lightning';
+
+const ALERT_FILTER_OPTIONS: { id: AlertFilterCategory; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'wind', label: 'Wind' },
+  { id: 'rain', label: 'Rain' },
+  { id: 'pressure', label: 'Pressure & Fronts' },
+  { id: 'lightning', label: 'Lightning' },
+];
+
+function resolveAlertCategory(item: InAppAlert): Exclude<AlertFilterCategory, 'all'> | 'other' {
+  const key = (item.eventKey ?? item.id ?? '').toLowerCase();
+  const title = item.title.toLowerCase();
+
+  if (key.includes('lightning') || title.includes('lightning') || title.includes('strike')) {
+    return 'lightning';
+  }
+  if (
+    key.includes('gust') ||
+    key.includes('wind') ||
+    key.includes('squall') ||
+    key.includes('shear') ||
+    title.includes('gust') ||
+    title.includes('wind') ||
+    title.includes('squall') ||
+    title.includes('shear')
+  ) {
+    return 'wind';
+  }
+  if (
+    key.includes('rain') ||
+    key.includes('precip') ||
+    key.includes('fog') ||
+    title.includes('rain') ||
+    title.includes('precip') ||
+    title.includes('fog') ||
+    title.includes('snow') ||
+    title.includes('sleet') ||
+    title.includes('wintry') ||
+    title.includes('freezing')
+  ) {
+    return 'rain';
+  }
+  if (
+    key.includes('approaching') ||
+    key.includes('frontal') ||
+    key.includes('pressure') ||
+    title.includes('approaching') ||
+    title.includes('front') ||
+    title.includes('boundary') ||
+    title.includes('pressure') ||
+    title.includes('baromet')
+  ) {
+    return 'pressure';
+  }
+  return 'other';
+}
+
 export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
   preferences,
   telemetry,
@@ -82,6 +140,7 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
   onOpenSettings,
 }) => {
   const [notifPerm, setNotifPerm] = useState(() => getNotificationPermission());
+  const [alertFilter, setAlertFilter] = useState<AlertFilterCategory>('all');
   const {
     windUnit,
     alertsEnabled,
@@ -183,6 +242,28 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
     stormSummary.hasConfirmedLightning &&
     stormSummary.closestStrikeMi != null &&
     stormSummary.closestStrikeMi <= lightningAlertDistanceMi;
+
+  const alertCategoryCounts = useMemo(() => {
+    const counts: Record<AlertFilterCategory, number> = {
+      all: alertHistory.length,
+      wind: 0,
+      rain: 0,
+      pressure: 0,
+      lightning: 0,
+    };
+    for (const item of alertHistory) {
+      const cat = resolveAlertCategory(item);
+      if (cat !== 'other') {
+        counts[cat]++;
+      }
+    }
+    return counts;
+  }, [alertHistory]);
+
+  const filteredAlertHistory = useMemo(() => {
+    if (alertFilter === 'all') return alertHistory;
+    return alertHistory.filter((item) => resolveAlertCategory(item) === alertFilter);
+  }, [alertHistory, alertFilter]);
 
   const handleToggleBrowserNotifications = async () => {
     if (browserNotificationsEnabled) {
@@ -621,7 +702,7 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
             />
             <WatchRow
               icon={<CloudRain className="w-3.5 h-3.5 text-sky-500" />}
-              label="Active Precipitation (obs_st / evt_precip)"
+              label="Active Precipitation (Raw Sensor)"
               value={
                 stormSummary.liveRainRateInHr > 0.0005
                   ? `${stormSummary.liveRainRateInHr.toFixed(2)} in/hr`
@@ -661,7 +742,8 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
               </h3>
               {alertHistory.length > 0 && (
                 <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
-                  ({alertHistory.length})
+                  ({filteredAlertHistory.length}
+                  {alertFilter !== 'all' ? ` / ${alertHistory.length}` : ''})
                 </span>
               )}
             </div>
@@ -673,7 +755,7 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
             <button
               type="button"
               onClick={onClearAlertHistory}
-              className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
+              className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer shrink-0"
             >
               <Trash2 className="w-3.5 h-3.5" />
               Clear
@@ -681,14 +763,66 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
           )}
         </div>
 
+        {/* Alert Category Filter Pills */}
+        <div
+          className="flex flex-wrap items-center gap-1.5 mb-3"
+          role="tablist"
+          aria-label="Filter recent alert log by category"
+        >
+          {ALERT_FILTER_OPTIONS.map((opt) => {
+            const active = alertFilter === opt.id;
+            const count = alertCategoryCounts[opt.id];
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setAlertFilter(opt.id)}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'bg-sky-600 text-white border-sky-600 dark:bg-sky-400 dark:text-slate-950 dark:border-sky-400 font-semibold'
+                    : 'bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border-[#DCE3EE] dark:border-[#1E293B] text-slate-600 dark:text-slate-300 hover:border-slate-400 dark:hover:border-slate-600'
+                }`}
+              >
+                {opt.label}
+                {count > 0 && (
+                  <span
+                    className={`ml-1 font-mono-tabular text-[10px] ${
+                      active ? 'opacity-90' : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
         {alertHistory.length === 0 ? (
           <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/65 border border-[#E6ECF5] dark:border-[#1E293B] px-4 py-6 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+            <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
             <span>No alerts triggered in the last 12 hours. Click &ldquo;Send Test Alert&rdquo; above to verify delivery.</span>
+          </div>
+        ) : filteredAlertHistory.length === 0 ? (
+          <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/65 border border-[#E6ECF5] dark:border-[#1E293B] px-4 py-5 flex flex-wrap items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <span>
+              No{' '}
+              {ALERT_FILTER_OPTIONS.find((o) => o.id === alertFilter)?.label ?? ''}{' '}
+              alerts in the current log.
+            </span>
+            <button
+              type="button"
+              onClick={() => setAlertFilter('all')}
+              className="text-sky-600 dark:text-sky-400 font-semibold hover:underline cursor-pointer"
+            >
+              Show All
+            </button>
           </div>
         ) : (
           <div className="divide-y divide-[#E6ECF5] dark:divide-[#1E293B] max-h-[520px] overflow-y-auto pr-1">
-            {alertHistory.map((item) => {
+            {filteredAlertHistory.map((item) => {
               const dt = new Date(item.timestampMs);
               const isToday = dt.toDateString() === new Date().toDateString();
               const timeLabel = isToday
@@ -725,7 +859,9 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
                         </span>
                       )}
                     </div>
-                    <p className="text-slate-600 dark:text-slate-300 mt-0.5">{item.message}</p>
+                    <p className="text-slate-600 dark:text-slate-300 mt-0.5 leading-snug break-words">
+                      {item.message}
+                    </p>
                   </div>
                   <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap shrink-0">
                     {timeLabel}
@@ -746,13 +882,15 @@ const WatchRow: React.FC<{
   value: string;
   active: boolean;
 }> = ({ icon, label, value, active }) => (
-  <div className="flex items-center justify-between gap-2 rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/65 border border-[#E6ECF5] dark:border-[#1E293B] px-3 py-2 text-xs">
-    <div className="flex items-center gap-2 min-w-0">
-      {icon}
-      <span className="text-slate-700 dark:text-slate-300 truncate">{label}</span>
+  <div className="flex items-start sm:items-center justify-between gap-2.5 rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/65 border border-[#E6ECF5] dark:border-[#1E293B] px-3 py-2 text-xs">
+    <div className="flex items-start sm:items-center gap-2 min-w-0">
+      <span className="shrink-0 mt-0.5 sm:mt-0">{icon}</span>
+      <span className="text-[11px] sm:text-xs text-slate-700 dark:text-slate-300 leading-snug break-words sm:truncate">
+        {label}
+      </span>
     </div>
     <span
-      className={`font-mono-tabular font-semibold whitespace-nowrap shrink-0 ${
+      className={`font-mono-tabular text-[11px] sm:text-xs font-semibold whitespace-nowrap shrink-0 ${
         active ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500 dark:text-slate-400'
       }`}
     >
