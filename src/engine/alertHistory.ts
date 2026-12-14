@@ -5,6 +5,7 @@ import {
   SiteCalibrationConfig,
   StormInterval,
   StormObservation,
+  StormSystemLifecycleStage,
   WindUnit,
 } from './types';
 import { calibrateRainRate, estimateOpenTerrainWind } from './calibration';
@@ -18,6 +19,7 @@ import {
   evaluateApproachingSystem,
   evaluateGustyConditions,
   evaluateSquallLine,
+  evaluateStormSystemLifecycle,
   evaluateValleyColdPoolStage,
   isFrontalPassageRegime,
 } from './meteorology';
@@ -127,12 +129,15 @@ export function scanHistoricalAlertsFromObservations(
     });
   };
 
-  // Sliding window indices for O(N) lookbacks (1h, 3h, 12h) and continuous overcast tracking
+  // Sliding window indices for O(N) lookbacks (1h, 2h, 3h, 12h) and continuous overcast tracking
   let idx1h = 0;
+  let idx2h = 0;
   let idx3h = 0;
   let idx12h = 0;
   let rainSum1h = 0;
+  let rainSum2h = 0;
   let rainSum12h = 0;
+  let lastRainTsMs: number | null = null;
   let overcastRunStartMs: number | null = null;
   let lastSynopticEvalMs = 0;
 
@@ -140,12 +145,21 @@ export function scanHistoricalAlertsFromObservations(
     const obs = sorted[i];
     const ts = obs.timestampMs;
 
+    if (obs.rainIntervalIn > 0 || obs.rainRateInHr > 0.0005) {
+      lastRainTsMs = ts;
+    }
+
     // Advance sliding sums
     rainSum1h += obs.rainIntervalIn;
+    rainSum2h += obs.rainIntervalIn;
     rainSum12h += obs.rainIntervalIn;
     while (idx1h < i && sorted[idx1h].timestampMs < ts - 3600_000) {
       rainSum1h = Math.max(0, rainSum1h - sorted[idx1h].rainIntervalIn);
       idx1h++;
+    }
+    while (idx2h < i && sorted[idx2h].timestampMs < ts - 2 * 3600_000) {
+      rainSum2h = Math.max(0, rainSum2h - sorted[idx2h].rainIntervalIn);
+      idx2h++;
     }
     while (idx3h < i && sorted[idx3h].timestampMs < ts - 3 * 3600_000) {
       idx3h++;
@@ -337,7 +351,11 @@ export function scanHistoricalAlertsFromObservations(
       // Slice only the last 3 hours ending at obs[i] so each evaluation is fast O(window)
       const slice3h = sorted.slice(idx3h, i + 1);
       if (slice3h.length >= 6) {
-        // 7. Approaching System
+        // 7. 4-Stage Storm System Lifecycle (Approaching System & Active System • Break in Precip)
+        const hasMeasurableRain2Hr = rainSum2h >= 0.001;
+        const minutesSinceLastRain =
+          lastRainTsMs != null ? Math.max(0, (ts - lastRainTsMs) / 60_000) : null;
+
         const approaching = evaluateApproachingSystem({
           pressureDelta3HrInHg: pDelta3h,
           pressureDelta1HrInHg: pDelta1h,
@@ -347,8 +365,33 @@ export function scanHistoricalAlertsFromObservations(
           skyCover: sky,
           timestampMs: ts,
           timezoneId,
+          hasMeasurableRain2Hr,
         });
-        if (approaching.active) {
+
+        const lifecycle = evaluateStormSystemLifecycle({
+          liveRainRateInHr: obs.rainRateInHr,
+          isLivePrecipOnset: false,
+          rainAccum2HrIn: rainSum2h,
+          minutesSinceLastRain,
+          pressureInHg: obs.pressureInHg,
+          pressureDelta3HrInHg: pDelta3h,
+          pressureDelta1HrInHg: pDelta1h,
+          dewPointSpreadF: spreadF,
+          cloudBaseFt,
+          overcastContinuousMinutes,
+          skyCover: sky,
+          approachingSystem: approaching,
+        });
+
+        if (lifecycle.stage === StormSystemLifecycleStage.ACTIVE_SYSTEM_BREAK) {
+          emitEvent(
+            'active_system_break',
+            'watch',
+            'Active System • Break in Precip',
+            lifecycle.summary,
+            ts
+          );
+        } else if (lifecycle.stage === StormSystemLifecycleStage.APPROACHING_SYSTEM) {
           emitEvent('approaching_system', 'watch', 'Approaching System', approaching.summary, ts);
         }
 

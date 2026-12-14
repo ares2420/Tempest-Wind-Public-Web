@@ -14,6 +14,7 @@ import {
   SiteCalibrationConfig,
   SkyCoverEstimate,
   StormConditionLevel,
+  StormSystemLifecycleStage,
   StormTelemetrySummary,
   SurfaceHazardRisk,
   SynopticPressureRegime,
@@ -84,6 +85,7 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
   const hasLiveData = isConfigured && (telemetry.isVerifiedLive || summary.observations.length > 0);
   const frontal = summary.frontalBoundary;
   const approaching = summary.approachingSystem;
+  const lifecycle = summary.stormLifecycle;
   const squall = summary.squallLine;
   const gusty = summary.gustyConditions;
 
@@ -101,13 +103,25 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
   const calibratedRainRateInHr = calibrateRainRate(rawRainRateInHr, rainCalibrationTrim);
   const resolvedTodayRainIn = Math.max(0, todayRainIn ?? telemetry.rainTodayIn ?? rainEventTotalIn);
 
-  // Active precipitation: Raw Rain Rate > 0.00 in/hr OR active rain occurred within last 10 minutes
+  // 4-Stage Storm System Lifecycle states
+  // Stage 2: Active Rain / Snow (Raw Rain Rate > 0.00 in/hr or immediate live onset)
   const isActivePrecipCondition =
     hasLiveData &&
     (rawRainRateInHr > 0.0005 ||
-      summary.hasRecentRain10m ||
-      summary.isHapticPrecipOnsetActive ||
-      summary.isActiveHapticRain);
+      lifecycle.stage === StormSystemLifecycleStage.ACTIVE_PRECIPITATION);
+
+  // Stage 3: Mid-Storm Dry Lull (Active System • Break in Precip)
+  const isActiveSystemBreakCondition =
+    hasLiveData &&
+    !isActivePrecipCondition &&
+    lifecycle.stage === StormSystemLifecycleStage.ACTIVE_SYSTEM_BREAK;
+
+  // Stage 1: Pre-Storm Arrival (Approaching System — strictly 0.00 in raw rain in past 2h)
+  const isApproachingSystemCondition =
+    hasLiveData &&
+    !isActivePrecipCondition &&
+    !isActiveSystemBreakCondition &&
+    lifecycle.stage === StormSystemLifecycleStage.APPROACHING_SYSTEM;
 
   // Elevated Wind / Gust Watch: approaching threshold (>= 80% of gust threshold, min 12 mph) or brisk 10m open peak (>= 20 mph)
   const elevatedWindWatchActive =
@@ -128,17 +142,21 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
     ? resolveStormConditionLevel({
         gustTriggered,
         lightningTriggered,
-        pressureFallWatchActive,
+        pressureFallWatchActive:
+          pressureFallWatchActive &&
+          !lifecycle.isCleanDeparture &&
+          (isApproachingSystemCondition || isActiveSystemBreakCondition),
         phaseAnalysis,
         liveRainRateInHr: rawRainRateInHr,
-        isHapticPrecipOnsetActive: summary.isHapticPrecipOnsetActive || summary.hasRecentRain10m,
+        isHapticPrecipOnsetActive: isActivePrecipCondition,
         frontalRegime: frontal.regime,
         squallLineActive: squall.active,
         lowLevelShearWatchActive: gusty.lowLevelShearWatchActive,
         heavyRainWatchActive: summary.heavyRainWatchActive,
         elevatedWindWatchActive,
         gustyConditionsActive: gusty.active,
-        approachingSystemActive: approaching.active,
+        approachingSystemActive: isApproachingSystemCondition,
+        activeSystemBreakActive: isActiveSystemBreakCondition,
       })
     : StormConditionLevel.QUIET;
 
@@ -147,7 +165,7 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
         pressureInHg: telemetry.pressureInHg,
         pressureDelta3HrInHg: summary.pressureDelta3HrInHg,
         hasActiveStormAlert,
-        approachingSystemActive: approaching.active,
+        approachingSystemActive: isApproachingSystemCondition || isActiveSystemBreakCondition,
       })
     : { regime: SynopticPressureRegime.NEUTRAL, label: null };
 
@@ -223,10 +241,14 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
 
   // Strict Priority Hierarchy:
   // 1. Severe Alerts: Active Storm Alert -> Squall Line / Gust Front -> Low-Level Shear Watch
-  // 2. Active Precipitation (Heavy Rain Watch / Active Precipitation • [P-Type]) & Watches
-  //    (Elevated Wind / Gust Watch -> Gusty Conditions Watch -> Approaching System -> Frontal Passages)
+  // 2. 4-Stage Storm System Lifecycle & Watches:
+  //    Stage 2 Active Precipitation (Heavy Rain Watch / Active Precipitation • [P-Type])
+  //    Stage 3 Mid-Storm Dry Lull (Active System • Break in Precip)
+  //    Post-frontal / Elevated Wind / Gusty Conditions Watches
+  //    Stage 1 Pre-Storm Arrival (Approaching System — strictly 0.00 in rain in past 2h)
+  //    Frontal Passages
   // 3. Advisories: Active Fog Advisory
-  // 4. All Clear live summary (with Synoptic Pressure Regime)
+  // 4. Stage 4 Clean Departure / All Clear live summary (with Synoptic Pressure Regime)
   let headline = !isConfigured
     ? 'Awaiting Station Connection'
     : !hasLiveData
@@ -287,10 +309,15 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
   } else if (hasLiveData && level === StormConditionLevel.WATCH) {
     const reasons: string[] = [];
 
-    // Lead with exact Active Precipitation / Heavy Rain telemetry when raining (or rain in last 10 min)
+    // Stage 2: Lead with exact Active Precipitation / Heavy Rain telemetry when raining
     if (summary.heavyRainWatchActive || isActivePrecipCondition) {
       reasons.push(
         `Rate ${rawRainRateInHr.toFixed(2)} in/hr • Cal. ${calibratedRainRateInHr.toFixed(2)} in/hr • Today ${resolvedTodayRainIn.toFixed(2)} in • Pressure ${telemetry.pressureInHg.toFixed(2)} inHg (${pDelta3hFormatted} inHg/3h)`
+      );
+    } else if (isActiveSystemBreakCondition) {
+      // Stage 3: Mid-Storm Dry Lull (Active System • Break in Precip)
+      reasons.push(
+        `Last rain < 2h ago • Pressure ${telemetry.pressureInHg.toFixed(2)} inHg (${pDelta3hFormatted} inHg/3h) • Additional bands possible`
       );
     }
 
@@ -306,17 +333,14 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
       );
     }
 
-    if (approaching.active) {
+    if (isApproachingSystemCondition) {
+      // Stage 1: Pre-Storm Arrival (strictly 0.00 in rain in past 2h)
       const clearSkyNote =
         !skyCover.isNight && skyCover.clearSkyRatio != null
           ? ` (${Math.round(skyCover.clearSkyRatio * 100)}% clear-sky)`
           : '';
       reasons.push(
         `Barometer ${pDelta3hFormatted} inHg/3h (${pDelta1hFormatted} inHg/1h) • Sky ${skyCover.label}${clearSkyNote}${approaching.triggerReason ? ` • ${approaching.triggerReason}` : ''} • Pressure ${telemetry.pressureInHg.toFixed(2)} inHg`
-      );
-    } else if (pressureFallWatchActive) {
-      reasons.push(
-        `Barometer ${pDelta3hFormatted} inHg/3h (${pDelta1hFormatted} inHg/1h) • Sky ${skyCover.label} • Pressure ${telemetry.pressureInHg.toFixed(2)} inHg`
       );
     }
 
@@ -326,16 +350,18 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
       );
     }
 
-    // Select specific highest-priority Tier 2 headline (never generic "Weather Watch Active")
+    // Select specific highest-priority Tier 2 headline
     if (summary.heavyRainWatchActive) {
       headline = 'Heavy Rain Watch';
     } else if (isActivePrecipCondition) {
       headline = `Active Precipitation • ${precipTypeLabel}`;
+    } else if (isActiveSystemBreakCondition) {
+      headline = 'Active System • Break in Precip';
     } else if (elevatedWindWatchActive) {
       headline = 'Elevated Wind / Gust Watch';
     } else if (gusty.active) {
       headline = 'Gusty Conditions Watch';
-    } else if (approaching.active || pressureFallWatchActive) {
+    } else if (isApproachingSystemCondition) {
       headline = 'Approaching System';
     } else if (isFrontalPassageRegime(frontal.regime)) {
       headline = frontal.label;
@@ -348,7 +374,7 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
     headline = 'Active Fog Advisory';
     primaryDetail = `Low visibility / radiation fog risk (Spread ${phaseAnalysis.dewPointSpreadF.toFixed(1)}°F · ${phaseAnalysis.cloudBaseStatus} · ${telemetry.pressureInHg.toFixed(2)} inHg)`;
   } else if (hasLiveData) {
-    // All Clear live summary + Synoptic Pressure Regime
+    // Stage 4: All Clear live summary + Synoptic Pressure Regime
     const synopticTag =
       synopticRegime.regime === SynopticPressureRegime.HIGH_PRESSURE_RIDGE
         ? ` • High-Pressure Ridge (${telemetry.pressureInHg.toFixed(2)} inHg)`

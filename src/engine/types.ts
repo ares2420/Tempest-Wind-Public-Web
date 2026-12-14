@@ -146,6 +146,13 @@ export enum SynopticPressureRegime {
   NEUTRAL = 'NEUTRAL',
 }
 
+export enum StormSystemLifecycleStage {
+  ALL_CLEAR = 'ALL_CLEAR',
+  APPROACHING_SYSTEM = 'APPROACHING_SYSTEM',
+  ACTIVE_PRECIPITATION = 'ACTIVE_PRECIPITATION',
+  ACTIVE_SYSTEM_BREAK = 'ACTIVE_SYSTEM_BREAK',
+}
+
 export enum CoolingRegime {
   MIXED_BOUNDARY = 'MIXED_BOUNDARY',
   SATURATED_EVAPORATIVE = 'SATURATED_EVAPORATIVE',
@@ -184,6 +191,15 @@ export interface ApproachingSystemAnalysis {
   pressureDelta3HrInHg: number;
   pressureDelta1HrInHg: number;
   triggerReason: string | null;
+  summary: string;
+}
+
+export interface StormSystemLifecycleAnalysis {
+  stage: StormSystemLifecycleStage;
+  rainAccum2HrIn: number;
+  minutesSinceLastRain: number | null;
+  isCleanDeparture: boolean;
+  headline: string | null;
   summary: string;
 }
 
@@ -393,6 +409,7 @@ export interface StormTelemetrySummary {
   avgWindMph: number;
   liveRainRateInHr: number;
   rainAccumIn: number;
+  rainAccum2HrIn: number;
   rainAccum12HrIn: number;
   calibratedRainAccumBaseIn: number;
   pressureDelta1HrInHg: number;
@@ -418,6 +435,7 @@ export interface StormTelemetrySummary {
   isColdAirAdvection: boolean;
   frontalBoundary: FrontalBoundaryAnalysis;
   approachingSystem: ApproachingSystemAnalysis;
+  stormLifecycle: StormSystemLifecycleAnalysis;
   squallLine: SquallLineAnalysis;
   gustyConditions: GustyConditionsAnalysis;
   hasConfirmedLightning: boolean;
@@ -591,6 +609,15 @@ export const EMPTY_APPROACHING_SYSTEM: ApproachingSystemAnalysis = {
   summary: 'Barometer steady — no approaching system detected.',
 };
 
+export const EMPTY_STORM_LIFECYCLE: StormSystemLifecycleAnalysis = {
+  stage: StormSystemLifecycleStage.ALL_CLEAR,
+  rainAccum2HrIn: 0,
+  minutesSinceLastRain: null,
+  isCleanDeparture: false,
+  headline: null,
+  summary: 'No active storm system overhead.',
+};
+
 export const EMPTY_SQUALL_LINE: SquallLineAnalysis = {
   active: false,
   windShift30mDeg: 0,
@@ -620,6 +647,7 @@ export const EMPTY_STORM_SUMMARY: StormTelemetrySummary = {
   avgWindMph: 0,
   liveRainRateInHr: 0,
   rainAccumIn: 0,
+  rainAccum2HrIn: 0,
   rainAccum12HrIn: 0,
   calibratedRainAccumBaseIn: 0,
   pressureDelta1HrInHg: 0,
@@ -645,6 +673,7 @@ export const EMPTY_STORM_SUMMARY: StormTelemetrySummary = {
   isColdAirAdvection: false,
   frontalBoundary: EMPTY_FRONTAL_BOUNDARY,
   approachingSystem: EMPTY_APPROACHING_SYSTEM,
+  stormLifecycle: EMPTY_STORM_LIFECYCLE,
   squallLine: EMPTY_SQUALL_LINE,
   gustyConditions: EMPTY_GUSTY_CONDITIONS,
   hasConfirmedLightning: false,

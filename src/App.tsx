@@ -11,6 +11,7 @@ import {
   RollingWindWindow,
   StormInterval,
   StormObservation,
+  StormSystemLifecycleStage,
   StreamStatus,
   TempestPreferences,
   ValleyColdPoolStage,
@@ -951,7 +952,8 @@ export default function App() {
   );
 
   const isPressureFallWatchActive =
-    stormSummary.approachingSystem.active || stormSummary.pressureDelta3HrInHg <= -0.06;
+    stormSummary.stormLifecycle.stage === StormSystemLifecycleStage.APPROACHING_SYSTEM ||
+    stormSummary.stormLifecycle.stage === StormSystemLifecycleStage.ACTIVE_SYSTEM_BREAK;
 
   // Shared live Sky Cover & Precipitation Phase for the pinned top status/alert banner
   const pinnedSkyCover = useMemo(
@@ -1128,7 +1130,10 @@ export default function App() {
         `Rate ${stormSummary.liveRainRateInHr.toFixed(2)} in/hr • Cal. ${calRateInHr.toFixed(2)} in/hr • Today ${todayRawRainIn.toFixed(2)} in • Pressure ${telemetry.pressureInHg.toFixed(2)} inHg (${pDelta3hStr} inHg/3h).`,
         SIXTY_MIN_MS
       );
-    } else if (stormSummary.liveRainRateInHr > 0.0005 || stormSummary.isActiveHapticRain) {
+    } else if (
+      stormSummary.stormLifecycle.stage === StormSystemLifecycleStage.ACTIVE_PRECIPITATION ||
+      stormSummary.liveRainRateInHr > 0.0005
+    ) {
       const pLabel = formatPrecipTypeBannerLabel(pinnedPhaseAnalysis);
       pushAlert(
         'active_precipitation',
@@ -1137,9 +1142,19 @@ export default function App() {
         `Rate ${stormSummary.liveRainRateInHr.toFixed(2)} in/hr • Cal. ${calRateInHr.toFixed(2)} in/hr • Today ${todayRawRainIn.toFixed(2)} in • Pressure ${telemetry.pressureInHg.toFixed(2)} inHg (${pDelta3hStr} inHg/3h).`,
         SIXTY_MIN_MS
       );
+    } else if (
+      stormSummary.stormLifecycle.stage === StormSystemLifecycleStage.ACTIVE_SYSTEM_BREAK
+    ) {
+      pushAlert(
+        'active_system_break',
+        'watch',
+        'Active System • Break in Precip',
+        stormSummary.stormLifecycle.summary,
+        SIXTY_MIN_MS
+      );
     }
 
-    if (stormSummary.approachingSystem.active) {
+    if (stormSummary.stormLifecycle.stage === StormSystemLifecycleStage.APPROACHING_SYSTEM) {
       pushAlert(
         'approaching_system',
         'watch',
@@ -1174,6 +1189,7 @@ export default function App() {
     stormSummary.squallLine,
     stormSummary.gustyConditions,
     stormSummary.approachingSystem,
+    stormSummary.stormLifecycle,
     stormSummary.frontalBoundary,
     stormSummary.heavyRainWatchActive,
     stormSummary.liveRainRateInHr,

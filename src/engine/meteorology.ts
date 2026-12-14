@@ -9,6 +9,7 @@ import {
   EMPTY_FRONTAL_BOUNDARY,
   EMPTY_GUSTY_CONDITIONS,
   EMPTY_SQUALL_LINE,
+  EMPTY_STORM_LIFECYCLE,
   FeelsLikeMode,
   FrontalBoundaryAnalysis,
   FrontalRegime,
@@ -23,6 +24,8 @@ import {
   StormConditionLevel,
   StormInterval,
   StormObservation,
+  StormSystemLifecycleAnalysis,
+  StormSystemLifecycleStage,
   StormTelemetrySummary,
   SurfaceHazardRisk,
   SynopticPressureRegime,
@@ -810,6 +813,7 @@ export function evaluateApproachingSystem(params: {
   skyCover: SkyCoverEstimate;
   timestampMs: number;
   timezoneId?: string;
+  hasMeasurableRain2Hr?: boolean;
 }): ApproachingSystemAnalysis {
   const {
     pressureDelta3HrInHg,
@@ -820,7 +824,18 @@ export function evaluateApproachingSystem(params: {
     skyCover,
     timestampMs,
     timezoneId,
+    hasMeasurableRain2Hr = false,
   } = params;
+
+  // Stage 1 triggers strictly before measurable rain reaches the station (0.00 in raw haptic rain in past 2h)
+  if (hasMeasurableRain2Hr) {
+    return {
+      ...EMPTY_APPROACHING_SYSTEM,
+      pressureDelta3HrInHg,
+      pressureDelta1HrInHg,
+      summary: 'Measurable rain recorded within the past 2 hours — pre-storm Approaching System suppressed.',
+    };
+  }
 
   const isActivelyFalling = pressureDelta3HrInHg <= -0.03 && pressureDelta1HrInHg <= -0.01;
   if (!isActivelyFalling) {
@@ -886,6 +901,118 @@ export function evaluateApproachingSystem(params: {
     pressureDelta1HrInHg,
     triggerReason,
     summary: `Falling ${pressureDelta3HrInHg.toFixed(2)} inHg/3h (${pressureDelta1HrInHg.toFixed(2)} inHg/1h) • ${triggerReason}`,
+  };
+}
+
+/**
+ * Evaluates the 4-Stage Storm System Lifecycle:
+ * Stage 1 — Approaching System (0.00 in raw rain in past 2h + falling pressure + moist/overcast or steep drop)
+ * Stage 2 — Active Precipitation (Raw Rain Rate > 0.00 in/hr or immediate live onset)
+ * Stage 3 — Active System • Break in Precip (dry pause after measurable rain within 2h while system remains overhead)
+ * Stage 4 — Clean Departure / All Clear (dry >= 45m & pressure rising >= +0.01 inHg/1h, or system exited)
+ */
+export function evaluateStormSystemLifecycle(params: {
+  liveRainRateInHr: number;
+  isLivePrecipOnset?: boolean;
+  rainAccum2HrIn: number;
+  minutesSinceLastRain: number | null;
+  pressureInHg: number;
+  pressureDelta3HrInHg: number;
+  pressureDelta1HrInHg: number;
+  dewPointSpreadF: number;
+  cloudBaseFt: number;
+  overcastContinuousMinutes: number;
+  skyCover: SkyCoverEstimate;
+  approachingSystem: ApproachingSystemAnalysis;
+}): StormSystemLifecycleAnalysis {
+  const {
+    liveRainRateInHr,
+    isLivePrecipOnset = false,
+    rainAccum2HrIn,
+    minutesSinceLastRain,
+    pressureInHg,
+    pressureDelta3HrInHg,
+    pressureDelta1HrInHg,
+    dewPointSpreadF,
+    cloudBaseFt,
+    overcastContinuousMinutes,
+    skyCover,
+    approachingSystem,
+  } = params;
+
+  const hasMeasurableRain2Hr = rainAccum2HrIn >= 0.001;
+  const pDelta3hStr = `${pressureDelta3HrInHg >= 0 ? '+' : ''}${pressureDelta3HrInHg.toFixed(2)}`;
+
+  // Stage 2: Active Rain / Snow (Raw Rain Rate > 0.00 in/hr or immediate haptic onset)
+  if (liveRainRateInHr > 0.0005 || isLivePrecipOnset) {
+    return {
+      stage: StormSystemLifecycleStage.ACTIVE_PRECIPITATION,
+      rainAccum2HrIn,
+      minutesSinceLastRain: 0,
+      isCleanDeparture: false,
+      headline: 'Active Precipitation',
+      summary: `Active precipitation (${liveRainRateInHr.toFixed(2)} in/hr) • Pressure ${pressureInHg.toFixed(2)} inHg (${pDelta3hStr} inHg/3h)`,
+    };
+  }
+
+  // Stage 4 Clean Departure gate: stopped >= 45m AND barometer leveling/rising (>= +0.01 inHg/1h)
+  const isCleanDeparture =
+    minutesSinceLastRain != null &&
+    minutesSinceLastRain >= 45 &&
+    pressureDelta1HrInHg >= 0.01;
+  if (isCleanDeparture) {
+    return {
+      stage: StormSystemLifecycleStage.ALL_CLEAR,
+      rainAccum2HrIn,
+      minutesSinceLastRain,
+      isCleanDeparture: true,
+      headline: null,
+      summary: 'Precipitation stopped ≥ 45m with rising barometer — clean departure.',
+    };
+  }
+
+  // Stage 3: Mid-Storm Dry Lull (Active System • Break in Precip)
+  // Measurable raw rain within past 2h AND system still overhead:
+  // pressure still falling <= -0.03 inHg/3h OR pressure remains low < 30.00 inHg under overcast/saturated skies
+  const isOvercast =
+    overcastContinuousMinutes >= 15 ||
+    (!skyCover.isNight && (skyCover.clearSkyRatio ?? 1) < 0.45);
+  const isSaturatedOrMoist = dewPointSpreadF <= 5.0 || cloudBaseFt < 2000;
+  const isSystemStillOverhead =
+    pressureDelta3HrInHg <= -0.03 ||
+    (pressureInHg > 20 && pressureInHg < 30.0 && (isOvercast || isSaturatedOrMoist));
+
+  if (hasMeasurableRain2Hr && isSystemStillOverhead) {
+    return {
+      stage: StormSystemLifecycleStage.ACTIVE_SYSTEM_BREAK,
+      rainAccum2HrIn,
+      minutesSinceLastRain,
+      isCleanDeparture: false,
+      headline: 'Active System • Break in Precip',
+      summary: `Last rain < 2h ago • Pressure ${pressureInHg.toFixed(2)} inHg (${pDelta3hStr} inHg/3h) • Additional bands possible`,
+    };
+  }
+
+  // Stage 1: Pre-Storm Arrival (Approaching System) — strictly 0.00 in raw rain in past 2 hours
+  if (!hasMeasurableRain2Hr && approachingSystem.active) {
+    return {
+      stage: StormSystemLifecycleStage.APPROACHING_SYSTEM,
+      rainAccum2HrIn,
+      minutesSinceLastRain,
+      isCleanDeparture: false,
+      headline: 'Approaching System',
+      summary: approachingSystem.summary,
+    };
+  }
+
+  // Stage 4: All Clear
+  return {
+    stage: StormSystemLifecycleStage.ALL_CLEAR,
+    rainAccum2HrIn,
+    minutesSinceLastRain,
+    isCleanDeparture: false,
+    headline: null,
+    summary: 'No active storm system overhead.',
   };
 }
 
@@ -1841,6 +1968,7 @@ export function resolveStormConditionLevel(params: {
   elevatedWindWatchActive?: boolean;
   gustyConditionsActive?: boolean;
   approachingSystemActive?: boolean;
+  activeSystemBreakActive?: boolean;
 }): StormConditionLevel {
   const {
     gustTriggered,
@@ -1856,6 +1984,7 @@ export function resolveStormConditionLevel(params: {
     elevatedWindWatchActive = false,
     gustyConditionsActive = false,
     approachingSystemActive = false,
+    activeSystemBreakActive = false,
   } = params;
 
   // Tier 1: Severe Alerts
@@ -1869,11 +1998,12 @@ export function resolveStormConditionLevel(params: {
     return StormConditionLevel.WARNING;
   }
 
-  // Tier 2: Active Precipitation, Watches & Incoming Systems
+  // Tier 2: Active Precipitation, Active System Break, Watches & Incoming Systems
   if (
     heavyRainWatchActive ||
     liveRainRateInHr > 0.0005 ||
     isHapticPrecipOnsetActive ||
+    activeSystemBreakActive ||
     elevatedWindWatchActive ||
     gustyConditionsActive ||
     approachingSystemActive ||
@@ -2007,11 +2137,30 @@ export function buildStormSummary(params: {
   const totalStrikes = Math.max(lightningStrikeCount, mergedStrikes.length);
 
   const rainAccum12HrIn = obs12h.reduce((acc, o) => acc + o.rainIntervalIn, 0);
+  const rainAccum2HrIn = allObservations24h
+    .filter((o) => o.timestampMs >= nowMs - 2 * 3600_000)
+    .reduce((acc, o) => acc + o.rainIntervalIn, 0);
   const rainAccum1HrIn = allObservations24h
     .filter((o) => o.timestampMs >= nowMs - 3600_000)
     .reduce((acc, o) => acc + o.rainIntervalIn, 0);
   const latest = filtered[filtered.length - 1] ?? allObservations24h[allObservations24h.length - 1];
   const earliest = filtered[0];
+
+  // Track exact timestamp of most recent measurable rain for Stage 3 / Stage 4 lifecycle transitions
+  let lastRainObsMs: number | null = null;
+  for (let i = allObservations24h.length - 1; i >= 0; i--) {
+    const o = allObservations24h[i];
+    if (o.rainIntervalIn > 0 || o.rainRateInHr > 0.0005) {
+      lastRainObsMs = o.timestampMs;
+      break;
+    }
+  }
+  const effectiveLastRainMs =
+    lastPrecipOnsetMs != null && (lastRainObsMs == null || lastPrecipOnsetMs > lastRainObsMs)
+      ? lastPrecipOnsetMs
+      : lastRainObsMs;
+  const minutesSinceLastRain =
+    effectiveLastRainMs != null ? Math.max(0, (nowMs - effectiveLastRainMs) / 60_000) : null;
 
   // Live rain rate from last 5 minutes of raw obs_st[12] observations
   const fiveMinCutoff = nowMs - 5 * 60_000;
@@ -2025,9 +2174,11 @@ export function buildStormSummary(params: {
   const hasRecentRain10m = allObservations24h.some(
     (o) => o.timestampMs >= tenMinCutoff && (o.rainIntervalIn > 0 || o.rainRateInHr > 0.0005)
   );
+  const isLivePrecipOnset =
+    lastPrecipOnsetMs !== null && nowMs - lastPrecipOnsetMs <= 3 * 60_000;
   const isHapticPrecipOnsetActive =
     (lastPrecipOnsetMs !== null && nowMs - lastPrecipOnsetMs <= 10 * 60_000) || hasRecentRain10m;
-  const isActiveHapticRain = liveRainRateInHr > 0.0005 || isHapticPrecipOnsetActive;
+  const isActiveHapticRain = liveRainRateInHr > 0.0005 || isLivePrecipOnset;
   const heavyRainWatchActive = liveRainRateInHr >= 0.25 || rainAccum1HrIn >= 0.40;
 
   // Multi-window barometric deltas (3h, 1h, 30m)
@@ -2108,7 +2259,8 @@ export function buildStormSummary(params: {
 
   const currentCloudBaseFt = Math.max(0, Math.round((Math.max(0, currentSpread) / 4.4) * 1000));
 
-  // Day & Night Approaching System Detector
+  // Stage 1: Day & Night Approaching System Detector (strictly requires 0.00 in raw rain in past 2h)
+  const hasMeasurableRain2Hr = rainAccum2HrIn >= 0.001;
   const approachingSystem =
     latest != null
       ? evaluateApproachingSystem({
@@ -2120,8 +2272,28 @@ export function buildStormSummary(params: {
           skyCover: latestSkyCover,
           timestampMs: latest.timestampMs,
           timezoneId,
+          hasMeasurableRain2Hr,
         })
       : { ...EMPTY_APPROACHING_SYSTEM };
+
+  // 4-Stage Storm System Lifecycle (Approaching -> Active Precip -> Break in Precip -> Clean Departure)
+  const stormLifecycle =
+    latest != null
+      ? evaluateStormSystemLifecycle({
+          liveRainRateInHr,
+          isLivePrecipOnset,
+          rainAccum2HrIn,
+          minutesSinceLastRain,
+          pressureInHg: latest.pressureInHg,
+          pressureDelta3HrInHg,
+          pressureDelta1HrInHg,
+          dewPointSpreadF: Math.max(0, currentSpread),
+          cloudBaseFt: currentCloudBaseFt,
+          overcastContinuousMinutes,
+          skyCover: latestSkyCover,
+          approachingSystem,
+        })
+      : { ...EMPTY_STORM_LIFECYCLE };
 
   // Sheltered-station Squall Line / Gust Front & Gusty Conditions / Low-Level Shear Watch
   const squallLine = evaluateSquallLine({
@@ -2189,6 +2361,7 @@ export function buildStormSummary(params: {
     avgWindMph: filtered.length > 0 ? sumAvg / filtered.length : 0,
     liveRainRateInHr,
     rainAccumIn,
+    rainAccum2HrIn,
     rainAccum12HrIn,
     calibratedRainAccumBaseIn,
     pressureDelta1HrInHg,
@@ -2214,6 +2387,7 @@ export function buildStormSummary(params: {
     isColdAirAdvection,
     frontalBoundary,
     approachingSystem,
+    stormLifecycle,
     squallLine,
     gustyConditions,
     hasConfirmedLightning: totalStrikes > 0 && closestStrikeMi !== null,

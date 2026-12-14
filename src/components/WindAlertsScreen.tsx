@@ -16,6 +16,7 @@ import {
 import {
   InAppAlert,
   LiveWindTick,
+  StormSystemLifecycleStage,
   StormTelemetrySummary,
   SurfaceHazardRisk,
   TempestPreferences,
@@ -98,6 +99,20 @@ function resolveAlertCategory(item: InAppAlert): Exclude<AlertFilterCategory, 'a
     return 'wind';
   }
   if (
+    key.includes('active_system') ||
+    key.includes('approaching') ||
+    key.includes('frontal') ||
+    key.includes('pressure') ||
+    title.includes('active system') ||
+    title.includes('approaching') ||
+    title.includes('front') ||
+    title.includes('boundary') ||
+    title.includes('pressure') ||
+    title.includes('baromet')
+  ) {
+    return 'pressure';
+  }
+  if (
     key.includes('rain') ||
     key.includes('precip') ||
     key.includes('fog') ||
@@ -110,18 +125,6 @@ function resolveAlertCategory(item: InAppAlert): Exclude<AlertFilterCategory, 'a
     title.includes('freezing')
   ) {
     return 'rain';
-  }
-  if (
-    key.includes('approaching') ||
-    key.includes('frontal') ||
-    key.includes('pressure') ||
-    title.includes('approaching') ||
-    title.includes('front') ||
-    title.includes('boundary') ||
-    title.includes('pressure') ||
-    title.includes('baromet')
-  ) {
-    return 'pressure';
   }
   return 'other';
 }
@@ -669,15 +672,29 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
           <div className="space-y-2">
             <WatchRow
               icon={<Gauge className="w-3.5 h-3.5 text-indigo-500" />}
-              label="Approaching System (3h ≤ −0.03 & 1h ≤ −0.01 inHg)"
+              label="System & Pressure Watch (3h ≤ −0.03 & 1h ≤ −0.01 inHg)"
               value={
-                stormSummary.observations.length > 0
-                  ? stormSummary.approachingSystem.active
-                    ? `Active (${stormSummary.pressureDelta3HrInHg.toFixed(2)} inHg/3h)`
-                    : `${stormSummary.pressureDelta3HrInHg >= 0 ? '+' : ''}${stormSummary.pressureDelta3HrInHg.toFixed(2)} inHg/3h`
-                  : '—'
+                stormSummary.observations.length === 0
+                  ? '—'
+                  : stormSummary.stormLifecycle.stage ===
+                      StormSystemLifecycleStage.ACTIVE_SYSTEM_BREAK ||
+                    stormSummary.stormLifecycle.stage ===
+                      StormSystemLifecycleStage.ACTIVE_PRECIPITATION
+                  ? 'Active System'
+                  : stormSummary.stormLifecycle.stage ===
+                    StormSystemLifecycleStage.APPROACHING_SYSTEM
+                  ? `Approaching (${stormSummary.pressureDelta3HrInHg.toFixed(2)} inHg/3h)`
+                  : 'Clear'
               }
-              active={stormSummary.approachingSystem.active || isPressureFallWatchActive}
+              active={
+                stormSummary.stormLifecycle.stage ===
+                  StormSystemLifecycleStage.ACTIVE_SYSTEM_BREAK ||
+                stormSummary.stormLifecycle.stage ===
+                  StormSystemLifecycleStage.ACTIVE_PRECIPITATION ||
+                stormSummary.stormLifecycle.stage ===
+                  StormSystemLifecycleStage.APPROACHING_SYSTEM ||
+                isPressureFallWatchActive
+              }
             />
             <WatchRow
               icon={<Wind className="w-3.5 h-3.5 text-amber-500" />}
