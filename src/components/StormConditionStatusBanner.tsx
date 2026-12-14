@@ -21,8 +21,9 @@ import {
   WindTelemetry,
   WindUnit,
 } from '../engine/types';
-import { estimateOpenTerrainWind } from '../engine/calibration';
+import { calibrateRainRate, estimateOpenTerrainWind } from '../engine/calibration';
 import {
+  formatPrecipTypeBannerLabel,
   isFrontalPassageRegime,
   resolveStormConditionLevel,
   resolveSynopticPressureRegime,
@@ -33,6 +34,7 @@ interface StormConditionStatusBannerProps {
   summary: StormTelemetrySummary;
   phaseAnalysis: PrecipitationPhaseAnalysis;
   rainEventTotalIn: number;
+  todayRainIn?: number;
   effectivePeakGustMph: number;
   effectivePeakDirectionDeg: number;
   openTerrainTrim: number;
@@ -61,6 +63,7 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
   summary,
   phaseAnalysis,
   rainEventTotalIn,
+  todayRainIn,
   effectivePeakGustMph,
   effectivePeakDirectionDeg,
   openTerrainTrim,
@@ -94,13 +97,23 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
   );
 
   const uLabel = windUnitLabel(unit);
-  const calibratedEventRain = rainEventTotalIn * rainCalibrationTrim;
+  const rawRainRateInHr = Math.max(0, summary.liveRainRateInHr);
+  const calibratedRainRateInHr = calibrateRainRate(rawRainRateInHr, rainCalibrationTrim);
+  const resolvedTodayRainIn = Math.max(0, todayRainIn ?? telemetry.rainTodayIn ?? rainEventTotalIn);
+
+  // Active precipitation: Raw Rain Rate > 0.00 in/hr OR active rain occurred within last 10 minutes
+  const isActivePrecipCondition =
+    hasLiveData &&
+    (rawRainRateInHr > 0.0005 ||
+      summary.hasRecentRain10m ||
+      summary.isHapticPrecipOnsetActive ||
+      summary.isActiveHapticRain);
 
   // Elevated Wind / Gust Watch: approaching threshold (>= 80% of gust threshold, min 12 mph) or brisk 10m open peak (>= 20 mph)
   const elevatedWindWatchActive =
     hasLiveData &&
     !gustTriggered &&
-    ((effectivePeakGustMph >= Math.max(12, gustThresholdMph * 0.8)) ||
+    (effectivePeakGustMph >= Math.max(12, gustThresholdMph * 0.8) ||
       estPeak.estPeakGustMph >= 20.0);
 
   const hasActiveStormAlert =
@@ -117,8 +130,8 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
         lightningTriggered,
         pressureFallWatchActive,
         phaseAnalysis,
-        liveRainRateInHr: summary.liveRainRateInHr,
-        isHapticPrecipOnsetActive: summary.isHapticPrecipOnsetActive,
+        liveRainRateInHr: rawRainRateInHr,
+        isHapticPrecipOnsetActive: summary.isHapticPrecipOnsetActive || summary.hasRecentRain10m,
         frontalRegime: frontal.regime,
         squallLineActive: squall.active,
         lowLevelShearWatchActive: gusty.lowLevelShearWatchActive,
@@ -138,11 +151,23 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
       })
     : { regime: SynopticPressureRegime.NEUTRAL, label: null };
 
-  // Build compact co-active surface hazard & fog pills so ground and atmospheric hazards are always visible simultaneously
+  // Build compact co-active surface hazard & fog pills displayed underneath the marquee line
   const coActivePills: CoActivePill[] = [];
   const coActiveSubtextParts: string[] = [];
 
   if (hasLiveData) {
+    if (phaseAnalysis.isActiveFog) {
+      coActivePills.push({
+        id: 'active-fog',
+        label: '🌫️ Active Fog',
+        toneClass:
+          'bg-indigo-500/15 text-indigo-800 dark:text-indigo-200 border-indigo-500/45',
+      });
+      coActiveSubtextParts.push(
+        `🌫️ Active Fog (Spread ${phaseAnalysis.dewPointSpreadF.toFixed(1)}°F)`
+      );
+    }
+
     if (phaseAnalysis.surfaceHazard === SurfaceHazardRisk.BLACK_ICE) {
       coActivePills.push({
         id: 'black-ice',
@@ -178,22 +203,28 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
       );
     }
 
-    if (phaseAnalysis.isActiveFog) {
+    if (level === StormConditionLevel.QUIET && synopticRegime.label) {
       coActivePills.push({
-        id: 'active-fog',
-        label: '🌫️ Active Fog',
+        id: 'synoptic-regime',
+        label: synopticRegime.label,
         toneClass:
-          'bg-indigo-500/15 text-indigo-800 dark:text-indigo-200 border-indigo-500/45',
+          'bg-emerald-500/12 text-emerald-800 dark:text-emerald-200 border-emerald-500/35',
       });
-      coActiveSubtextParts.push(
-        `🌫️ Active Fog (Spread ${phaseAnalysis.dewPointSpreadF.toFixed(1)}°F)`
-      );
     }
   }
 
+  const pDelta3hFormatted = `${summary.pressureDelta3HrInHg >= 0 ? '+' : ''}${summary.pressureDelta3HrInHg.toFixed(2)}`;
+  const pDelta1hFormatted = `${summary.pressureDelta1HrInHg >= 0 ? '+' : ''}${summary.pressureDelta1HrInHg.toFixed(2)}`;
+  const precipTypeLabel = formatPrecipTypeBannerLabel(phaseAnalysis);
+
+  // Determine whether the active blue/cyan Precipitation banner leads Tier 2
+  const isBlueCyanPrecipBanner =
+    hasLiveData && level === StormConditionLevel.WATCH && (summary.heavyRainWatchActive || isActivePrecipCondition);
+
   // Strict Priority Hierarchy:
   // 1. Severe Alerts: Active Storm Alert -> Squall Line / Gust Front -> Low-Level Shear Watch
-  // 2. Watches & Incoming Systems: Heavy Rain Watch -> Elevated Wind / Gust Watch -> Gusty Conditions Watch -> Approaching System -> Frontal Passage / Active Rain
+  // 2. Active Precipitation (Heavy Rain Watch / Active Precipitation • [P-Type]) & Watches
+  //    (Elevated Wind / Gust Watch -> Gusty Conditions Watch -> Approaching System -> Frontal Passages)
   // 3. Advisories: Active Fog Advisory
   // 4. All Clear live summary (with Synoptic Pressure Regime)
   let headline = !isConfigured
@@ -231,6 +262,11 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
     if (gusty.lowLevelShearWatchActive) {
       reasons.push(gusty.summary);
     }
+    if (isActivePrecipCondition) {
+      reasons.push(
+        `Rate ${rawRainRateInHr.toFixed(2)} in/hr • Cal. ${calibratedRainRateInHr.toFixed(2)} in/hr • Today ${resolvedTodayRainIn.toFixed(2)} in • Pressure ${telemetry.pressureInHg.toFixed(2)} inHg (${pDelta3hFormatted} inHg/3h)`
+      );
+    }
 
     if (
       lightningTriggered ||
@@ -247,13 +283,10 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
   } else if (hasLiveData && level === StormConditionLevel.WATCH) {
     const reasons: string[] = [];
 
-    if (summary.heavyRainWatchActive) {
+    // Lead with exact Active Precipitation / Heavy Rain telemetry when raining (or rain in last 10 min)
+    if (summary.heavyRainWatchActive || isActivePrecipCondition) {
       reasons.push(
-        `Heavy Rain ${summary.liveRainRateInHr.toFixed(2)} in/hr (Cal ${calibratedEventRain.toFixed(2)} in)`
-      );
-    } else if (summary.liveRainRateInHr >= 0.01 || summary.isHapticPrecipOnsetActive) {
-      reasons.push(
-        `${phaseAnalysis.label} Active (${summary.liveRainRateInHr.toFixed(2)} in/hr · Cal ${calibratedEventRain.toFixed(2)} in)`
+        `Rate ${rawRainRateInHr.toFixed(2)} in/hr • Cal. ${calibratedRainRateInHr.toFixed(2)} in/hr • Today ${resolvedTodayRainIn.toFixed(2)} in • Pressure ${telemetry.pressureInHg.toFixed(2)} inHg (${pDelta3hFormatted} inHg/3h)`
       );
     }
 
@@ -270,11 +303,17 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
     }
 
     if (approaching.active) {
+      const clearSkyNote =
+        !skyCover.isNight && skyCover.clearSkyRatio != null
+          ? ` (${Math.round(skyCover.clearSkyRatio * 100)}% clear-sky)`
+          : '';
       reasons.push(
-        `Barometer ${summary.pressureDelta3HrInHg.toFixed(2)} inHg/3h (${summary.pressureDelta1HrInHg.toFixed(2)} inHg/1h${approaching.triggerReason ? ` · ${approaching.triggerReason}` : ''})`
+        `Barometer ${pDelta3hFormatted} inHg/3h (${pDelta1hFormatted} inHg/1h) • Sky ${skyCover.label}${clearSkyNote}${approaching.triggerReason ? ` • ${approaching.triggerReason}` : ''} • Pressure ${telemetry.pressureInHg.toFixed(2)} inHg`
       );
     } else if (pressureFallWatchActive) {
-      reasons.push(`Barometric Fall ${summary.pressureDelta3HrInHg.toFixed(2)} inHg/3h`);
+      reasons.push(
+        `Barometer ${pDelta3hFormatted} inHg/3h (${pDelta1hFormatted} inHg/1h) • Sky ${skyCover.label} • Pressure ${telemetry.pressureInHg.toFixed(2)} inHg`
+      );
     }
 
     if (isFrontalPassageRegime(frontal.regime)) {
@@ -283,21 +322,21 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
       );
     }
 
-    // Select highest-priority Watch headline
+    // Select specific highest-priority Tier 2 headline (never generic "Weather Watch Active")
     if (summary.heavyRainWatchActive) {
       headline = 'Heavy Rain Watch';
+    } else if (isActivePrecipCondition) {
+      headline = `Active Precipitation • ${precipTypeLabel}`;
     } else if (elevatedWindWatchActive) {
       headline = 'Elevated Wind / Gust Watch';
     } else if (gusty.active) {
       headline = 'Gusty Conditions Watch';
-    } else if (approaching.active) {
+    } else if (approaching.active || pressureFallWatchActive) {
       headline = 'Approaching System';
     } else if (isFrontalPassageRegime(frontal.regime)) {
       headline = frontal.label;
-    } else if (pressureFallWatchActive) {
-      headline = 'Approaching System';
     } else {
-      headline = `${phaseAnalysis.label} Active`;
+      headline = 'Approaching System';
     }
 
     primaryDetail = reasons.join(' • ') || phaseAnalysis.rationale;
@@ -330,6 +369,8 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
   const toneClasses =
     level === StormConditionLevel.WARNING
       ? 'bg-rose-500/12 dark:bg-rose-950/60 border-rose-500/45 text-rose-950 dark:text-rose-100'
+      : isBlueCyanPrecipBanner
+      ? 'bg-sky-500/14 dark:bg-cyan-950/65 border-sky-500/45 text-sky-950 dark:text-cyan-50'
       : level === StormConditionLevel.WATCH
       ? 'bg-amber-500/12 dark:bg-amber-950/55 border-amber-500/45 text-amber-950 dark:text-amber-100'
       : level === StormConditionLevel.ADVISORY
@@ -339,6 +380,8 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
   const iconColor =
     level === StormConditionLevel.WARNING
       ? 'text-rose-600 dark:text-rose-400'
+      : isBlueCyanPrecipBanner
+      ? 'text-sky-600 dark:text-cyan-400'
       : level === StormConditionLevel.WATCH
       ? 'text-amber-600 dark:text-amber-400'
       : level === StormConditionLevel.ADVISORY
@@ -350,10 +393,10 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
       ? lightningTriggered
         ? CloudLightning
         : ShieldAlert
+      : isBlueCyanPrecipBanner
+      ? CloudRain
       : level === StormConditionLevel.WATCH
-      ? summary.liveRainRateInHr >= 0.01 || summary.heavyRainWatchActive
-        ? CloudRain
-        : AlertTriangle
+      ? AlertTriangle
       : level === StormConditionLevel.ADVISORY
       ? CloudFog
       : CheckCircle2;
@@ -385,33 +428,18 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
       aria-label="Live weather status and alert banner"
     >
       <div className={pinned ? 'max-w-[1100px] mx-auto px-4 py-2' : ''}>
-        {/* Top Row: Icon + Headline + Co-Active Status Pills + Peak Wind */}
+        {/* Row 1: Icon + Specific Headline + Peak Wind */}
         <div className="flex items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+          <div className="flex items-center gap-2 min-w-0">
             <Icon className={`w-4 h-4 shrink-0 ${iconColor}`} />
-            <span className="text-xs sm:text-sm font-semibold tracking-tight whitespace-nowrap">
+            <span className="text-xs sm:text-sm font-semibold tracking-tight truncate">
               {headline}
             </span>
             {isConfigured && (
-              <span className="hidden sm:inline text-[11px] font-mono-tabular opacity-75 whitespace-nowrap">
+              <span className="hidden sm:inline text-[11px] font-mono-tabular opacity-75 whitespace-nowrap shrink-0">
                 · {summary.interval}
               </span>
             )}
-            {hasLiveData &&
-              level === StormConditionLevel.QUIET &&
-              synopticRegime.label && (
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap bg-emerald-500/12 text-emerald-800 dark:text-emerald-200 border-emerald-500/35">
-                  {synopticRegime.label}
-                </span>
-              )}
-            {coActivePills.map((pill) => (
-              <span
-                key={pill.id}
-                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap ${pill.toneClass}`}
-              >
-                {pill.label}
-              </span>
-            ))}
           </div>
 
           {hasLiveData && (
@@ -432,7 +460,7 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
           )}
         </div>
 
-        {/* Continuous Horizontal Marquee Subtext Row with trailing " • " spacer */}
+        {/* Row 2: Continuous Horizontal Marquee Subtext with trailing " • " spacer */}
         <div className="mt-1 tempest-marquee-viewport">
           <div
             className="tempest-marquee-track text-[11.5px] opacity-90 leading-snug"
@@ -444,6 +472,20 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
             </span>
           </div>
         </div>
+
+        {/* Row 3: Co-Active Hazard & Synoptic Status Pills underneath the marquee */}
+        {coActivePills.length > 0 && (
+          <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
+            {coActivePills.map((pill) => (
+              <span
+                key={pill.id}
+                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap ${pill.toneClass}`}
+              >
+                {pill.label}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

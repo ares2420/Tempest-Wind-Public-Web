@@ -407,6 +407,7 @@ export interface StormTelemetrySummary {
   windShift30mDeg: number;
   overcastContinuousMinutes: number;
   isHapticPrecipOnsetActive: boolean;
+  hasRecentRain10m: boolean;
   isActiveHapticRain: boolean;
   heavyRainWatchActive: boolean;
   isDewPointSpreadNarrowing: boolean;
@@ -471,6 +472,8 @@ export interface PrecipitationPhaseAnalysis {
 
 export interface InAppAlert {
   id: string;
+  eventKey?: string;
+  source?: 'live' | 'backfill';
   level: 'warning' | 'watch' | 'info';
   title: string;
   message: string;
@@ -631,6 +634,7 @@ export const EMPTY_STORM_SUMMARY: StormTelemetrySummary = {
   windShift30mDeg: 0,
   overcastContinuousMinutes: 0,
   isHapticPrecipOnsetActive: false,
+  hasRecentRain10m: false,
   isActiveHapticRain: false,
   heavyRainWatchActive: false,
   isDewPointSpreadNarrowing: false,

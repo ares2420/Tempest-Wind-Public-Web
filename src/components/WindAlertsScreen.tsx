@@ -621,15 +621,19 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
             />
             <WatchRow
               icon={<CloudRain className="w-3.5 h-3.5 text-sky-500" />}
-              label="Haptic Precipitation Onset (evt_precip)"
+              label="Active Precipitation (obs_st / evt_precip)"
               value={
-                stormSummary.liveRainRateInHr >= 0.01
+                stormSummary.liveRainRateInHr > 0.0005
                   ? `${stormSummary.liveRainRateInHr.toFixed(2)} in/hr`
-                  : stormSummary.isHapticPrecipOnsetActive
-                  ? 'Onset Active'
+                  : stormSummary.isHapticPrecipOnsetActive || stormSummary.hasRecentRain10m
+                  ? 'Recent Rain (≤10m)'
                   : 'Dry'
               }
-              active={stormSummary.isHapticPrecipOnsetActive || stormSummary.liveRainRateInHr >= 0.01}
+              active={
+                stormSummary.isActiveHapticRain ||
+                stormSummary.isHapticPrecipOnsetActive ||
+                stormSummary.liveRainRateInHr > 0.0005
+              }
             />
             <WatchRow
               icon={<AlertTriangle className="w-3.5 h-3.5 text-amber-500" />}
@@ -647,15 +651,22 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
         </div>
       </div>
 
-      {/* Session Alert Log */}
+      {/* Persisted & Backfilled Recent Alert Log */}
       <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-5">
         <div className="flex items-center justify-between gap-3 mb-3">
           <div>
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Recent Alert Events
-            </h3>
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Recent Alert Log
+              </h3>
+              {alertHistory.length > 0 && (
+                <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
+                  ({alertHistory.length})
+                </span>
+              )}
+            </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Live gusts, lightning, approaching systems, frontal passages, squall lines &amp; rain onset (60-min deduplication)
+              12h obs_st history backfill &amp; live alerts persisted per station (newest 200 events · 60-min deduplication)
             </p>
           </div>
           {alertHistory.length > 0 && (
@@ -673,37 +684,55 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
         {alertHistory.length === 0 ? (
           <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/65 border border-[#E6ECF5] dark:border-[#1E293B] px-4 py-6 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
             <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-            <span>No alerts triggered yet. Click &ldquo;Send Test Alert&rdquo; above to verify delivery.</span>
+            <span>No alerts triggered in the last 12 hours. Click &ldquo;Send Test Alert&rdquo; above to verify delivery.</span>
           </div>
         ) : (
-          <div className="divide-y divide-[#E6ECF5] dark:divide-[#1E293B]">
-            {alertHistory.map((item) => (
-              <div key={item.id} className="py-2.5 flex items-start justify-between gap-3 text-xs">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`font-semibold ${
-                        item.level === 'warning'
-                          ? 'text-rose-600 dark:text-rose-400'
-                          : item.level === 'watch'
-                          ? 'text-amber-600 dark:text-amber-400'
-                          : 'text-sky-600 dark:text-sky-400'
-                      }`}
-                    >
-                      {item.title}
-                    </span>
-                  </div>
-                  <p className="text-slate-600 dark:text-slate-300 mt-0.5">{item.message}</p>
-                </div>
-                <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap shrink-0">
-                  {new Date(item.timestampMs).toLocaleTimeString([], {
+          <div className="divide-y divide-[#E6ECF5] dark:divide-[#1E293B] max-h-[520px] overflow-y-auto pr-1">
+            {alertHistory.map((item) => {
+              const dt = new Date(item.timestampMs);
+              const isToday = dt.toDateString() === new Date().toDateString();
+              const timeLabel = isToday
+                ? dt.toLocaleTimeString([], {
                     hour: 'numeric',
                     minute: '2-digit',
                     second: '2-digit',
-                  })}
-                </span>
-              </div>
-            ))}
+                  })
+                : dt.toLocaleString([], {
+                    month: 'short',
+                    day: 'numeric',
+                    hour: 'numeric',
+                    minute: '2-digit',
+                  });
+
+              return (
+                <div key={item.id} className="py-2.5 flex items-start justify-between gap-3 text-xs">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span
+                        className={`font-semibold ${
+                          item.level === 'warning'
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : item.level === 'watch'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-sky-600 dark:text-sky-400'
+                        }`}
+                      >
+                        {item.title}
+                      </span>
+                      {item.source === 'backfill' && (
+                        <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                          12h History
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-slate-600 dark:text-slate-300 mt-0.5">{item.message}</p>
+                  </div>
+                  <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap shrink-0">
+                    {timeLabel}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

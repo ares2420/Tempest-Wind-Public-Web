@@ -21,6 +21,7 @@ import {
 import {
   applyTrueNorthOffset,
   calibrateRainIncrementBase,
+  calibrateRainRate,
   estimateOpenTerrainWind,
 } from './engine/calibration';
 import {
@@ -34,9 +35,20 @@ import {
   computeWindDistribution,
   estimateSkyCover,
   evaluateValleyColdPoolStage,
+  formatPrecipTypeBannerLabel,
   isFrontalPassageRegime,
 } from './engine/meteorology';
-import { beaufortDescriptionForMph, formatWindValue, windUnitLabel } from './engine/units';
+import {
+  ALERT_DEDUP_COOLDOWN_MS,
+  MAX_PERSISTED_ALERTS,
+  scanHistoricalAlertsFromObservations,
+} from './engine/alertHistory';
+import {
+  beaufortDescriptionForMph,
+  degreesToCardinal,
+  formatWindValue,
+  windUnitLabel,
+} from './engine/units';
 import {
   aggregateHistoryPoints,
   extractReadableErrorMessage,
@@ -46,7 +58,16 @@ import {
   weatherFlowClient,
   WeatherFlowSocketEvent,
 } from './services/weatherFlow';
-import { clearStoredCredentials, loadPreferences, savePreferences } from './services/storage';
+import {
+  clearAlertHistoryStorage,
+  clearStoredCredentials,
+  inferAlertEventKey,
+  loadAlertHistory,
+  loadPreferences,
+  mergeAndDeduplicateAlertLog,
+  saveAlertHistory,
+  savePreferences,
+} from './services/storage';
 import {
   requestBrowserNotificationPermission,
   sendBrowserNotification,
@@ -97,14 +118,23 @@ export default function App() {
   const [isHistoryLoading, setIsHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
 
-  // In-app alert banners & session alert history
+  // In-app alert banners & station-keyed persisted alert log (newest 200 events, 60-min dedup)
   const [alerts, setAlerts] = useState<InAppAlert[]>([]);
-  const [alertHistory, setAlertHistory] = useState<InAppAlert[]>([]);
+  const [alertHistory, setAlertHistory] = useState<InAppAlert[]>(() =>
+    loadAlertHistory(
+      preferences.stationConnection.stationId ?? preferences.stationConnection.deviceId
+    )
+  );
   const alertCooldownRef = useRef<Record<string, number>>({});
+  const alertLogClearedAtMsRef = useRef<number | null>(null);
   const prefsRef = useRef(preferences);
   prefsRef.current = preferences;
   const historyRangeRef = useRef(historyRange);
   historyRangeRef.current = historyRange;
+  const activeAlertStationKey =
+    preferences.stationConnection.stationId ?? preferences.stationConnection.deviceId;
+  const activeAlertStationKeyRef = useRef(activeAlertStationKey);
+  activeAlertStationKeyRef.current = activeAlertStationKey;
 
   // Sync dark/light class on <html> and persist preferences to localStorage
   useEffect(() => {
@@ -117,6 +147,28 @@ export default function App() {
     savePreferences(preferences);
   }, [preferences]);
 
+  // Reload station-specific alert log from localStorage whenever the connected Station ID changes
+  useEffect(() => {
+    alertLogClearedAtMsRef.current = null;
+    const loaded = loadAlertHistory(activeAlertStationKey);
+    setAlertHistory(loaded);
+    const nextCooldowns: Record<string, number> = {};
+    for (const item of loaded) {
+      const key = inferAlertEventKey(item);
+      if ((nextCooldowns[key] ?? 0) < item.timestampMs) {
+        nextCooldowns[key] = item.timestampMs;
+      }
+    }
+    alertCooldownRef.current = nextCooldowns;
+  }, [activeAlertStationKey]);
+
+  // Persist alert log to localStorage keyed by connected Station ID
+  useEffect(() => {
+    if (activeAlertStationKey != null) {
+      saveAlertHistory(activeAlertStationKey, alertHistory);
+    }
+  }, [activeAlertStationKey, alertHistory]);
+
   const updatePreferences = useCallback(
     (updater: (prev: TempestPreferences) => TempestPreferences) => {
       setPreferences((prev) => updater(prev));
@@ -125,16 +177,37 @@ export default function App() {
   );
 
   const pushAlert = useCallback(
-    (key: string, level: InAppAlert['level'], title: string, message: string, cooldownMs = 180_000) => {
+    (
+      key: string,
+      level: InAppAlert['level'],
+      title: string,
+      message: string,
+      cooldownMs = ALERT_DEDUP_COOLDOWN_MS
+    ) => {
       const now = Date.now();
       const last = alertCooldownRef.current[key] ?? 0;
       if (cooldownMs > 0 && now - last < cooldownMs) return;
       alertCooldownRef.current[key] = now;
 
       const id = `${key}_${now}`;
-      const newAlert: InAppAlert = { id, level, title, message, timestampMs: now };
+      const newAlert: InAppAlert = {
+        id,
+        eventKey: key,
+        source: 'live',
+        level,
+        title,
+        message,
+        timestampMs: now,
+      };
       setAlerts((prev) => [newAlert, ...prev].slice(0, 3));
-      setAlertHistory((prev) => [newAlert, ...prev].slice(0, 40));
+      setAlertHistory((prev) =>
+        mergeAndDeduplicateAlertLog(
+          prev,
+          [newAlert],
+          cooldownMs === 0 ? 0 : ALERT_DEDUP_COOLDOWN_MS,
+          MAX_PERSISTED_ALERTS
+        )
+      );
 
       sendBrowserNotification({
         title,
@@ -363,6 +436,49 @@ export default function App() {
             setHistoryError(null);
           }
 
+          // Retroactive 12-hour chronological alert scan on connect, load/refresh & REST backfill
+          const scannedAlerts = scanHistoricalAlertsFromObservations({
+            observations24h: obs24,
+            siteCalibration: p.siteCalibration,
+            openTerrainTrim: p.openTerrainTrim,
+            rainCalibrationTrim: p.rainCalibrationTrim,
+            gustThresholdMph: p.gustThresholdMph,
+            lightningAlertDistanceMi: p.lightningAlertDistanceMi,
+            windUnit: p.windUnit,
+            latitudeDeg: p.stationConnection.latitudeDeg,
+            longitudeDeg: p.stationConnection.longitudeDeg,
+            elevationMeters: resolvedElev,
+            timezoneId: p.stationConnection.timezoneId,
+            lookbackHours: 12,
+          });
+          const clearedAt = alertLogClearedAtMsRef.current;
+          const eligibleScanned =
+            clearedAt != null
+              ? scannedAlerts.filter((a) => a.timestampMs > clearedAt)
+              : scannedAlerts;
+
+          if (eligibleScanned.length > 0) {
+            for (const item of eligibleScanned) {
+              const key = inferAlertEventKey(item);
+              if ((alertCooldownRef.current[key] ?? 0) < item.timestampMs) {
+                alertCooldownRef.current[key] = item.timestampMs;
+              }
+            }
+            setAlertHistory((prev) => {
+              const merged = mergeAndDeduplicateAlertLog(
+                prev,
+                eligibleScanned,
+                ALERT_DEDUP_COOLDOWN_MS,
+                MAX_PERSISTED_ALERTS
+              );
+              const stationKey = activeAlertStationKeyRef.current;
+              if (stationKey != null) {
+                saveAlertHistory(stationKey, merged);
+              }
+              return merged;
+            });
+          }
+
           const latestObs = obs24[obs24.length - 1];
           if (latestObs) {
             const airTempF = latestObs.airTempF ?? 65.0;
@@ -551,8 +667,9 @@ export default function App() {
             pushAlert(
               'gust_alert',
               'warning',
-              'High Wind Gust Alert',
-              `Live wind reached ${formatWindValue(speed, p.windUnit)} ${windUnitLabel(p.windUnit)} (threshold ${formatWindValue(p.gustThresholdMph, p.windUnit)} ${windUnitLabel(p.windUnit)}).`
+              'Peak Gust Alert',
+              `Live wind reached ${formatWindValue(speed, p.windUnit)} ${windUnitLabel(p.windUnit)} ${degreesToCardinal(correctedDir)} (threshold ${formatWindValue(p.gustThresholdMph, p.windUnit)} ${windUnitLabel(p.windUnit)}).`,
+              ALERT_DEDUP_COOLDOWN_MS
             );
           }
           break;
@@ -666,8 +783,9 @@ export default function App() {
             pushAlert(
               'gust_alert',
               'warning',
-              'High Wind Gust Alert',
-              `1-minute peak gust reached ${formatWindValue(event.windGustMph, p.windUnit)} ${windUnitLabel(p.windUnit)}.`
+              'Peak Gust Alert',
+              `1-minute peak gust reached ${formatWindValue(event.windGustMph, p.windUnit)} ${windUnitLabel(p.windUnit)} ${degreesToCardinal(correctedDir)} (threshold ${formatWindValue(p.gustThresholdMph, p.windUnit)} ${windUnitLabel(p.windUnit)}).`,
+              ALERT_DEDUP_COOLDOWN_MS
             );
           }
           break;
@@ -677,11 +795,11 @@ export default function App() {
           setLastPrecipOnsetMs(event.timestampMs);
           if (p.alertsEnabled) {
             pushAlert(
-              'precip_onset',
-              'watch',
-              'Precipitation Onset Detected',
-              'Tempest haptic sensor detected rain onset at your station.',
-              10 * 60_000
+              'active_precipitation',
+              'info',
+              'Active Precipitation • Rain',
+              'Tempest haptic sensor detected precipitation onset at your station.',
+              ALERT_DEDUP_COOLDOWN_MS
             );
           }
           break;
@@ -698,9 +816,9 @@ export default function App() {
             pushAlert(
               'lightning_alert',
               'warning',
-              'Lightning Strike Detected',
-              `Strike confirmed ${event.distanceMi.toFixed(1)} miles away (alert radius ${p.lightningAlertDistanceMi.toFixed(0)} mi).`,
-              120_000
+              'Lightning Proximity Alert',
+              `Strike confirmed ${event.distanceMi.toFixed(1)} miles away (alert radius ≤ ${p.lightningAlertDistanceMi.toFixed(0)} mi).`,
+              ALERT_DEDUP_COOLDOWN_MS
             );
           }
           break;
@@ -939,11 +1057,12 @@ export default function App() {
     stormSummary.closestStrikeMi != null &&
     stormSummary.closestStrikeMi <= preferences.lightningAlertDistanceMi;
 
-  // Log Approaching System, Frontal Passages, Squall Line / Gust Front, and Gusty/Shear Watches
-  // to Recent Alert Events with a strict 60-minute deduplication cooldown.
+  // Log all active meteorological watches, advisories, frontal passages, precipitation, and
+  // squall/shear events to Recent Alert Log with strict 60-minute per-event deduplication.
   useEffect(() => {
     if (!isConfigured || !telemetry.isVerifiedLive || observations24h.length < 4) return;
-    const SIXTY_MIN_MS = 60 * 60_000;
+    const SIXTY_MIN_MS = ALERT_DEDUP_COOLDOWN_MS;
+    const pDelta3hStr = `${stormSummary.pressureDelta3HrInHg >= 0 ? '+' : ''}${stormSummary.pressureDelta3HrInHg.toFixed(2)}`;
 
     if (stormSummary.squallLine.active) {
       pushAlert(
@@ -971,6 +1090,53 @@ export default function App() {
         SIXTY_MIN_MS
       );
     }
+
+    const estPeakLive = estimateOpenTerrainWind(
+      stormSummary.avgWindMph,
+      pinnedEffectivePeakGustMph,
+      pinnedEffectivePeakDirDeg,
+      preferences.openTerrainTrim,
+      preferences.siteCalibration,
+      true
+    );
+    const elevatedWindWatchLive =
+      !pinnedGustTriggered &&
+      (pinnedEffectivePeakGustMph >= Math.max(12, preferences.gustThresholdMph * 0.8) ||
+        estPeakLive.estPeakGustMph >= 20.0);
+    if (elevatedWindWatchLive) {
+      const uLabel = windUnitLabel(preferences.windUnit);
+      pushAlert(
+        'elevated_wind_watch',
+        'watch',
+        'Elevated Wind / Gust Watch',
+        `Elevated gust ${formatWindValue(pinnedEffectivePeakGustMph, preferences.windUnit)} ${uLabel} raw (${formatWindValue(estPeakLive.estPeakGustMph, preferences.windUnit)} ${uLabel} 10m est · ${degreesToCardinal(pinnedEffectivePeakDirDeg)}).`,
+        SIXTY_MIN_MS
+      );
+    }
+
+    const calRateInHr = calibrateRainRate(
+      stormSummary.liveRainRateInHr,
+      preferences.rainCalibrationTrim
+    );
+    if (stormSummary.heavyRainWatchActive) {
+      pushAlert(
+        'heavy_rain_watch',
+        'watch',
+        'Heavy Rain Watch',
+        `Rate ${stormSummary.liveRainRateInHr.toFixed(2)} in/hr • Cal. ${calRateInHr.toFixed(2)} in/hr • Today ${todayRawRainIn.toFixed(2)} in • Pressure ${telemetry.pressureInHg.toFixed(2)} inHg (${pDelta3hStr} inHg/3h).`,
+        SIXTY_MIN_MS
+      );
+    } else if (stormSummary.liveRainRateInHr > 0.0005 || stormSummary.isActiveHapticRain) {
+      const pLabel = formatPrecipTypeBannerLabel(pinnedPhaseAnalysis);
+      pushAlert(
+        'active_precipitation',
+        'info',
+        `Active Precipitation • ${pLabel}`,
+        `Rate ${stormSummary.liveRainRateInHr.toFixed(2)} in/hr • Cal. ${calRateInHr.toFixed(2)} in/hr • Today ${todayRawRainIn.toFixed(2)} in • Pressure ${telemetry.pressureInHg.toFixed(2)} inHg (${pDelta3hStr} inHg/3h).`,
+        SIXTY_MIN_MS
+      );
+    }
+
     if (stormSummary.approachingSystem.active) {
       pushAlert(
         'approaching_system',
@@ -989,14 +1155,39 @@ export default function App() {
         SIXTY_MIN_MS
       );
     }
+    if (!stormSummary.isActiveHapticRain && pinnedPhaseAnalysis.isActiveFog) {
+      pushAlert(
+        'active_fog_advisory',
+        'info',
+        'Active Fog Advisory',
+        `Low visibility / ground fog risk (Spread ${pinnedPhaseAnalysis.dewPointSpreadF.toFixed(1)}°F · ${pinnedPhaseAnalysis.cloudBaseStatus} · ${telemetry.pressureInHg.toFixed(2)} inHg).`,
+        SIXTY_MIN_MS
+      );
+    }
   }, [
     isConfigured,
     telemetry.isVerifiedLive,
+    telemetry.pressureInHg,
     observations24h.length,
     stormSummary.squallLine,
     stormSummary.gustyConditions,
     stormSummary.approachingSystem,
     stormSummary.frontalBoundary,
+    stormSummary.heavyRainWatchActive,
+    stormSummary.liveRainRateInHr,
+    stormSummary.isActiveHapticRain,
+    stormSummary.avgWindMph,
+    stormSummary.pressureDelta3HrInHg,
+    pinnedEffectivePeakGustMph,
+    pinnedEffectivePeakDirDeg,
+    pinnedGustTriggered,
+    pinnedPhaseAnalysis,
+    todayRawRainIn,
+    preferences.openTerrainTrim,
+    preferences.rainCalibrationTrim,
+    preferences.siteCalibration,
+    preferences.gustThresholdMph,
+    preferences.windUnit,
     pushAlert,
   ]);
 
@@ -1173,6 +1364,7 @@ export default function App() {
             summary={stormSummary}
             phaseAnalysis={pinnedPhaseAnalysis}
             rainEventTotalIn={stormSummary.rainAccumIn || telemetry.rainTodayIn}
+            todayRainIn={todayRawRainIn}
             effectivePeakGustMph={pinnedEffectivePeakGustMph}
             effectivePeakDirectionDeg={pinnedEffectivePeakDirDeg}
             openTerrainTrim={preferences.openTerrainTrim}
@@ -1344,7 +1536,14 @@ export default function App() {
                 0
               )
             }
-            onClearAlertHistory={() => setAlertHistory([])}
+            onClearAlertHistory={() => {
+              alertLogClearedAtMsRef.current = Date.now();
+              alertCooldownRef.current = {};
+              setAlertHistory([]);
+              if (activeAlertStationKey != null) {
+                clearAlertHistoryStorage(activeAlertStationKey);
+              }
+            }}
             onOpenSettings={() => setActiveTab('settings')}
           />
         )}

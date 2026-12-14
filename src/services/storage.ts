@@ -3,10 +3,115 @@ import {
   DEFAULT_PREFERENCES,
   DEFAULT_SITE_CALIBRATION,
   DEFAULT_VALLEY_COLD_POOL_CONFIG,
+  InAppAlert,
   TempestPreferences,
 } from '../engine/types';
 
 const STORAGE_KEY = 'tempest_wind_web_prefs_v1';
+const ALERT_LOG_PREFIX = 'tempest_wind_alert_log_v1_';
+const ALERT_DEDUP_COOLDOWN_MS = 60 * 60_000;
+const ALERT_LOG_MAX_EVENTS = 200;
+
+const NON_DEDUP_KEYS = new Set(['test_alert', 'notif_enabled', 'notif_denied']);
+
+function alertLogKeyForStation(stationKey: string | number | null | undefined): string | null {
+  if (stationKey == null || String(stationKey).trim() === '') return null;
+  return `${ALERT_LOG_PREFIX}${String(stationKey).trim()}`;
+}
+
+export function inferAlertEventKey(alert: InAppAlert): string {
+  if (alert.eventKey && alert.eventKey.trim().length > 0) return alert.eventKey;
+  const idx = alert.id.lastIndexOf('_');
+  if (idx > 0 && /^\d+$/.test(alert.id.slice(idx + 1))) {
+    return alert.id.slice(0, idx);
+  }
+  return alert.title.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+}
+
+export function mergeAndDeduplicateAlertLog(
+  existing: InAppAlert[],
+  incoming: InAppAlert[],
+  cooldownMs = ALERT_DEDUP_COOLDOWN_MS,
+  maxEvents = ALERT_LOG_MAX_EVENTS
+): InAppAlert[] {
+  const combined = [...existing, ...incoming].filter(
+    (item) =>
+      item &&
+      typeof item.id === 'string' &&
+      typeof item.title === 'string' &&
+      typeof item.message === 'string' &&
+      typeof item.timestampMs === 'number' &&
+      Number.isFinite(item.timestampMs)
+  );
+
+  // Process chronologically ascending so earliest occurrence in each 60-minute window wins
+  combined.sort((a, b) => {
+    if (a.timestampMs !== b.timestampMs) return a.timestampMs - b.timestampMs;
+    // Prefer live alerts over backfilled alerts if timestamps match identically
+    if (a.source === 'live' && b.source !== 'live') return -1;
+    if (b.source === 'live' && a.source !== 'live') return 1;
+    return a.id.localeCompare(b.id);
+  });
+
+  const accepted: InAppAlert[] = [];
+  const lastByKey = new Map<string, number>();
+  const seenIds = new Set<string>();
+
+  for (const item of combined) {
+    if (seenIds.has(item.id)) continue;
+    const key = inferAlertEventKey(item);
+    if (!NON_DEDUP_KEYS.has(key) && cooldownMs > 0) {
+      const prevTs = lastByKey.get(key);
+      if (prevTs != null && item.timestampMs - prevTs < cooldownMs) {
+        continue;
+      }
+      lastByKey.set(key, item.timestampMs);
+    }
+    seenIds.add(item.id);
+    accepted.push({ ...item, eventKey: key });
+  }
+
+  // Return newest first, capped at newest 200 events
+  return accepted.sort((a, b) => b.timestampMs - a.timestampMs).slice(0, maxEvents);
+}
+
+export function loadAlertHistory(stationKey: string | number | null | undefined): InAppAlert[] {
+  const storageKey = alertLogKeyForStation(stationKey);
+  if (!storageKey) return [];
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return mergeAndDeduplicateAlertLog(parsed as InAppAlert[], [], ALERT_DEDUP_COOLDOWN_MS, ALERT_LOG_MAX_EVENTS);
+  } catch {
+    return [];
+  }
+}
+
+export function saveAlertHistory(
+  stationKey: string | number | null | undefined,
+  events: InAppAlert[]
+): void {
+  const storageKey = alertLogKeyForStation(stationKey);
+  if (!storageKey) return;
+  try {
+    const pruned = events.slice(0, ALERT_LOG_MAX_EVENTS);
+    window.localStorage.setItem(storageKey, JSON.stringify(pruned));
+  } catch {
+    // Ignore quota/storage errors in restricted browser modes
+  }
+}
+
+export function clearAlertHistoryStorage(stationKey: string | number | null | undefined): void {
+  const storageKey = alertLogKeyForStation(stationKey);
+  if (!storageKey) return;
+  try {
+    window.localStorage.removeItem(storageKey);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export function loadPreferences(): TempestPreferences {
   try {

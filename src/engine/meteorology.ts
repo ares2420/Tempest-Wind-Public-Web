@@ -371,6 +371,31 @@ export function isFrontalPassageRegime(regime: FrontalRegime): boolean {
   return regime !== FrontalRegime.NONE && regime !== FrontalRegime.APPROACHING_SYSTEM;
 }
 
+export function formatPrecipTypeBannerLabel(phaseAnalysis: PrecipitationPhaseAnalysis): string {
+  switch (phaseAnalysis.activePhase) {
+    case PrecipitationPhase.RAIN:
+      return 'Rain';
+    case PrecipitationPhase.COLD_RAIN:
+      return 'Cold Rain';
+    case PrecipitationPhase.WINTRY_MIX:
+      return 'Wintry Mix';
+    case PrecipitationPhase.SLEET:
+      return 'Sleet';
+    case PrecipitationPhase.SNOW:
+      return 'Snow';
+    case PrecipitationPhase.FREEZING_RAIN:
+      return 'Freezing Rain / Glaze';
+    case PrecipitationPhase.DRY:
+    default: {
+      const pot = phaseAnalysis.potentialPhaseLabel;
+      if (pot === 'Pure Rain') return 'Rain';
+      if (pot === 'Snow / Freezing Profile') return 'Snow';
+      if (pot === 'Wintry Mix / Sleet Risk') return 'Wintry Mix';
+      return pot || 'Rain';
+    }
+  }
+}
+
 export interface SynopticPressureRegimeResult {
   regime: SynopticPressureRegime;
   label: string | null;
@@ -868,7 +893,7 @@ export function evaluateApproachingSystem(params: {
  * within 30 minutes AND either rapid cooling (<= -3.0°F in 30m) or mesohigh pressure jump
  * (>= +0.03 inHg in 30m).
  */
-function evaluateSquallLine(params: {
+export function evaluateSquallLine(params: {
   allObservations24h: StormObservation[];
   openTerrainTrim: number;
   siteCalibration: SiteCalibrationConfig;
@@ -951,7 +976,7 @@ function evaluateSquallLine(params: {
  * Evaluates Gusty Conditions Watch (Gust Factor >= 2.2x with Raw Peak >= 11 mph or 10m Peak >= 15 mph)
  * and Low-Level Shear Watch (pronounced open-terrain gust shear / turbulent boundary-layer mixing).
  */
-function evaluateGustyConditions(params: {
+export function evaluateGustyConditions(params: {
   allObservations24h: StormObservation[];
   openTerrainTrim: number;
   siteCalibration: SiteCalibrationConfig;
@@ -1411,7 +1436,7 @@ export function classifyPrecipitationPhase(params: {
       : `Clear / High Base (Est. ${cloudBaseFt.toLocaleString()} ft)`;
 
   // Active haptic rain strictly suppresses "Clear Radiational Cooling" labels
-  const isActivePrecip = rainRateInHr >= 0.008 || isHapticPrecipOnsetActive;
+  const isActivePrecip = rainRateInHr > 0.0005 || isHapticPrecipOnsetActive;
 
   // Evaluate live Two-Stage Valley Cold Pool directly from current telemetry + GPS relief
   const evaluated = evaluateValleyColdPoolStage({
@@ -1842,16 +1867,16 @@ export function resolveStormConditionLevel(params: {
     return StormConditionLevel.WARNING;
   }
 
-  // Tier 2: Watches & Incoming Systems
+  // Tier 2: Active Precipitation, Watches & Incoming Systems
   if (
     heavyRainWatchActive ||
+    liveRainRateInHr > 0.0005 ||
+    isHapticPrecipOnsetActive ||
     elevatedWindWatchActive ||
     gustyConditionsActive ||
     approachingSystemActive ||
     pressureFallWatchActive ||
-    isFrontalPassageRegime(frontalRegime) ||
-    liveRainRateInHr >= 0.01 ||
-    isHapticPrecipOnsetActive
+    isFrontalPassageRegime(frontalRegime)
   ) {
     return StormConditionLevel.WATCH;
   }
@@ -1994,10 +2019,14 @@ export function buildStormSummary(params: {
       ? recentRainObs.reduce((acc, o) => acc + o.rainRateInHr, 0) / recentRainObs.length
       : latest?.rainRateInHr ?? 0;
 
+  const tenMinCutoff = nowMs - 10 * 60_000;
+  const hasRecentRain10m = allObservations24h.some(
+    (o) => o.timestampMs >= tenMinCutoff && (o.rainIntervalIn > 0 || o.rainRateInHr > 0.0005)
+  );
   const isHapticPrecipOnsetActive =
-    lastPrecipOnsetMs !== null && nowMs - lastPrecipOnsetMs <= 10 * 60_000;
-  const isActiveHapticRain = liveRainRateInHr >= 0.008 || isHapticPrecipOnsetActive;
-  const heavyRainWatchActive = liveRainRateInHr >= 0.30 || rainAccum1HrIn >= 0.40;
+    (lastPrecipOnsetMs !== null && nowMs - lastPrecipOnsetMs <= 10 * 60_000) || hasRecentRain10m;
+  const isActiveHapticRain = liveRainRateInHr > 0.0005 || isHapticPrecipOnsetActive;
+  const heavyRainWatchActive = liveRainRateInHr >= 0.25 || rainAccum1HrIn >= 0.40;
 
   // Multi-window barometric deltas (3h, 1h, 30m)
   const refTimeMs = latest?.timestampMs ?? nowMs;
@@ -2172,6 +2201,7 @@ export function buildStormSummary(params: {
     windShift30mDeg: squallLine.windShift30mDeg,
     overcastContinuousMinutes,
     isHapticPrecipOnsetActive,
+    hasRecentRain10m,
     isActiveHapticRain,
     heavyRainWatchActive,
     isDewPointSpreadNarrowing,
