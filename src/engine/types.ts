@@ -352,6 +352,7 @@ export interface HistoryPoint {
   gustMph: number;
   directionDeg: number;
   rawRainIn: number;
+  localDayRainIn?: number | null;
   calibratedRainBaseIn: number;
   pressureInHg: number | null;
   dewPointF: number | null;
@@ -379,6 +380,7 @@ export interface StormObservation {
   uvIndex?: number | null;
   batteryVolts?: number | null;
   rainIntervalIn: number;
+  localDayRainIn?: number | null;
   rainRateInHr: number;
   lightningCount: number;
   lightningAvgDistanceMi: number | null;

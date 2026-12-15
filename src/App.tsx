@@ -227,23 +227,63 @@ export default function App() {
     setAlerts((prev) => prev.filter((a) => a.id !== id));
   }, []);
 
-  // Re-compute today's raw & calibrated rain strictly from obs_st[12] since local midnight
+  // Re-compute today's raw & calibrated rain strictly from physical haptic obs_st[12] & obs_st[18]
+  // (never NearCast obs_st[19] / obs_st[20] or nc_rain). Aligns to station timezone when known.
+  const stationTimezoneId = preferences.stationConnection.timezoneId;
   const { todayRawRainIn, todayCalibratedRainBaseIn } = useMemo(() => {
-    const startOfDay = new Date();
-    startOfDay.setHours(0, 0, 0, 0);
-    const midnightMs = startOfDay.getTime();
-    let raw = 0;
-    let calBase = 0;
+    const getLocalDateKey = (ms: number): string => {
+      if (stationTimezoneId) {
+        try {
+          return new Intl.DateTimeFormat('en-CA', {
+            timeZone: stationTimezoneId,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+          }).format(new Date(ms));
+        } catch {
+          // Fall back to browser local calendar date
+        }
+      }
+      const d = new Date(ms);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    };
+
+    const todayKey = getLocalDateKey(Date.now());
+    let sum12TodayIn = 0;
+    let calBase12TodayIn = 0;
+    let latestIdx18TodayIn: number | null = null;
+    let trailing12AfterIdx18In = 0;
+
     for (const obs of observations24h) {
-      if (obs.timestampMs >= midnightMs) {
-        raw += obs.rainIntervalIn;
-        calBase += calibrateRainIncrementBase(obs.rainIntervalIn, obs.rainRateInHr);
+      if (getLocalDateKey(obs.timestampMs) !== todayKey) continue;
+      sum12TodayIn += obs.rainIntervalIn;
+      calBase12TodayIn += calibrateRainIncrementBase(obs.rainIntervalIn, obs.rainRateInHr);
+
+      if (obs.localDayRainIn != null && Number.isFinite(obs.localDayRainIn) && obs.localDayRainIn >= 0) {
+        latestIdx18TodayIn = obs.localDayRainIn;
+        trailing12AfterIdx18In = 0;
+      } else if (latestIdx18TodayIn != null) {
+        trailing12AfterIdx18In += obs.rainIntervalIn;
       }
     }
-    return { todayRawRainIn: raw, todayCalibratedRainBaseIn: calBase };
-  }, [observations24h]);
 
-  // Keep telemetry.rainTodayIn synchronized with raw midnight obs_st sum
+    // Prefer unadjusted physical haptic obs_st[18] (Local Day Rain Accumulation, mm ÷ 25.4) when populated,
+    // falling back to the exact sum of obs_st[12] since local midnight if obs_st[18] is absent or zero-unpopulated.
+    const idx18CandidateIn =
+      latestIdx18TodayIn != null ? latestIdx18TodayIn + trailing12AfterIdx18In : null;
+    const raw =
+      idx18CandidateIn != null && (idx18CandidateIn > 0 || sum12TodayIn === 0)
+        ? idx18CandidateIn
+        : sum12TodayIn;
+
+    // Apply user rain calibration strictly to true raw physical haptic increments (base 1.00x)
+    const calBase =
+      calBase12TodayIn > 0 && Math.abs(calBase12TodayIn - raw) <= 0.005 ? calBase12TodayIn : raw;
+
+    return { todayRawRainIn: raw, todayCalibratedRainBaseIn: calBase };
+  }, [observations24h, stationTimezoneId]);
+
+  // Keep telemetry.rainTodayIn synchronized with raw physical haptic obs_st[18] / obs_st[12] total
   useEffect(() => {
     if (observations24h.length > 0) {
       setTelemetry((prev) =>
@@ -770,6 +810,7 @@ export default function App() {
             solarRadiationWm2: event.solarRadiationWm2,
             illuminanceLux: event.illuminanceLux,
             rainIntervalIn: event.rainIntervalIn,
+            localDayRainIn: event.localDayRainIn,
             rainRateInHr: event.rainIntervalIn * 60,
             lightningCount: event.lightningCount,
             lightningAvgDistanceMi: event.lightningAvgDistanceMi,
@@ -779,7 +820,12 @@ export default function App() {
 
           setObservations24h((prev) => {
             const cutoff = Date.now() - 24 * 3600_000;
-            return [...prev.filter((o) => o.timestampMs >= cutoff), newObs];
+            const deduped = prev.filter(
+              (o) => o.timestampMs >= cutoff && o.timestampMs !== newObs.timestampMs
+            );
+            deduped.push(newObs);
+            deduped.sort((a, b) => a.timestampMs - b.timestampMs);
+            return deduped;
           });
 
           if (p.alertsEnabled && event.windGustMph >= p.gustThresholdMph) {

@@ -28,6 +28,31 @@ const MAX_VALID_WIND_MPH = 120.0;
 const MAX_VALID_STRIKE_DIST_KM = 100.0;
 const EVT_STRIKE_MAX_AGE_MS = 5 * 60_000;
 
+/**
+ * Strict WeatherFlow Tempest obs_st physical haptic rain register indices:
+ * - [12]: Rain Accumulation over reporting interval (mm) -> raw physical haptic sensor
+ * - [18]: Local Day Rain Accumulation since station midnight (mm) -> raw physical haptic sensor
+ *
+ * STRICTLY BANNED (never read anywhere in this client):
+ * - [19]: NC Rain Accumulation (nc_rain / NearCast interval)
+ * - [20]: Local Day NC Rain Accumulation (NearCast daily total)
+ * - JSON fields: nc_rain, precip_accum_local_day_final, precip_accum_local_yesterday_final
+ */
+const OBS_ST_IDX_RAIN_INTERVAL_MM = 12;
+const OBS_ST_IDX_LOCAL_DAY_RAIN_MM = 18;
+
+export function parseRawHapticRainIntervalIn(row: readonly unknown[]): number {
+  const rawMm = row[OBS_ST_IDX_RAIN_INTERVAL_MM];
+  if (typeof rawMm !== 'number' || !Number.isFinite(rawMm) || rawMm <= 0) return 0;
+  return mmToInches(rawMm);
+}
+
+export function parseRawHapticLocalDayRainIn(row: readonly unknown[]): number | null {
+  const rawMm = row[OBS_ST_IDX_LOCAL_DAY_RAIN_MM];
+  if (typeof rawMm !== 'number' || !Number.isFinite(rawMm) || rawMm < 0) return null;
+  return mmToInches(rawMm);
+}
+
 export type WeatherFlowSocketEvent =
   | { type: 'connected' }
   | {
@@ -52,6 +77,7 @@ export type WeatherFlowSocketEvent =
       uvIndex: number;
       solarRadiationWm2: number;
       rainIntervalIn: number;
+      localDayRainIn: number | null;
       lightningCount: number;
       lightningAvgDistanceMi: number | null;
       batteryVolts: number;
@@ -264,6 +290,7 @@ export function stormObservationsToHistoryResult(
     gustMph: o.gustMph,
     directionDeg: o.directionDeg,
     rawRainIn: o.rainIntervalIn,
+    localDayRainIn: o.localDayRainIn ?? null,
     calibratedRainBaseIn: calibrateRainIncrementBase(o.rainIntervalIn, o.rainRateInHr),
     pressureInHg: o.pressureInHg > 15 ? o.pressureInHg : null,
     dewPointF: o.dewPointF,
@@ -454,14 +481,15 @@ class WeatherFlowClient {
     const MAX_CHUNK_SEC = 5 * 24 * 3600;
     const chunks: Array<{ start: number; end: number }> = [];
     for (let cursor = cleanStart; cursor < cleanEnd; cursor += MAX_CHUNK_SEC) {
-      chunks.push({
-        start: cursor,
-        end: Math.min(cleanEnd, cursor + MAX_CHUNK_SEC),
-      });
+      const chunkStart = cursor === cleanStart ? cursor : cursor + 1;
+      const chunkEnd = Math.min(cleanEnd, cursor + MAX_CHUNK_SEC);
+      if (chunkStart <= chunkEnd) {
+        chunks.push({ start: chunkStart, end: chunkEnd });
+      }
     }
 
     const endpoint = `/observations/device/${encodeURIComponent(String(deviceId))}`;
-    const combinedRows: unknown[][] = [];
+    const combinedRows: Array<{ row: unknown[]; bucketStepMin: number | null }> = [];
     const CONCURRENCY = 3;
 
     for (let i = 0; i < chunks.length; i += CONCURRENCY) {
@@ -475,40 +503,49 @@ class WeatherFlowClient {
         )
       );
       for (const data of responses) {
+        const rawBucketMin = Number(data?.bucket_step_minutes);
+        const bucketStepMin =
+          Number.isFinite(rawBucketMin) && rawBucketMin >= 1 && rawBucketMin <= 1440
+            ? rawBucketMin
+            : null;
         if (Array.isArray(data?.obs)) {
-          combinedRows.push(...data.obs);
+          for (const row of data.obs) {
+            combinedRows.push({ row, bucketStepMin });
+          }
         }
       }
     }
 
     // Deduplicate by timestamp (seconds) across chunk boundaries and sort ascending
-    const rowByTs = new Map<number, unknown[]>();
-    for (const r of combinedRows) {
+    const rowByTs = new Map<number, { row: unknown[]; bucketStepMin: number | null }>();
+    for (const entry of combinedRows) {
+      const r = entry.row;
       if (!Array.isArray(r) || r.length < 5 || typeof r[0] !== 'number' || !Number.isFinite(r[0])) {
         continue;
       }
       const tsSec = Math.floor(r[0]);
       if (tsSec >= cleanStart && tsSec <= cleanEnd) {
-        rowByTs.set(tsSec, r);
+        rowByTs.set(tsSec, entry);
       }
     }
 
-    const validRows = Array.from(rowByTs.entries())
+    const validEntries = Array.from(rowByTs.entries())
       .sort((a, b) => a[0] - b[0])
       .map((entry) => entry[1]);
 
     const defaultStepMin =
-      validRows.length >= 2
-        ? clamp((Number(validRows[1][0]) - Number(validRows[0][0])) / 60.0, 1.0, 180.0)
+      validEntries.length >= 2
+        ? clamp((Number(validEntries[1].row[0]) - Number(validEntries[0].row[0])) / 60.0, 1.0, 180.0)
         : 1.0;
 
     let prevTsSec: number | null = null;
     const rawRows: HistoryPoint[] = [];
 
-    // Strictly map raw Tempest obs_st hardware registers (ignoring obs[18] NearCast rain):
+    // Strictly map raw Tempest obs_st physical hardware registers (NEVER read obs[19] / obs[20] NearCast nc_rain):
     // [0] epoch_s, [1] wind_lull m/s, [2] wind_avg m/s, [3] wind_gust m/s, [4] wind_dir deg,
-    // [6] station_pressure mb, [7] air_temp °C, [8] rh %, [11] solar W/m², [12] raw haptic rain mm
-    for (const row of validRows) {
+    // [6] station_pressure mb, [7] air_temp °C, [8] rh %, [11] solar W/m²,
+    // [12] raw haptic interval rain (mm), [18] raw haptic local day rain accumulation (mm)
+    for (const { row, bucketStepMin } of validEntries) {
       const tsSec = Number(row[0]);
       if (!Number.isFinite(tsSec) || tsSec <= 0) continue;
       const lullMph = row[1] == null ? 0 : this.parseValidWindMpsToMph(row[1]);
@@ -518,8 +555,9 @@ class WeatherFlowClient {
 
       const rawDirDeg = clamp(Math.round(Number(row[4] ?? 0)), 0, 360);
       const dirDeg = applyTrueNorthOffset(siteCalibration, rawDirDeg);
-      const stepMin =
+      const inferredStepMin =
         prevTsSec != null ? clamp((tsSec - prevTsSec) / 60.0, 1.0, 180.0) : defaultStepMin;
+      const stepMin = bucketStepMin ?? inferredStepMin;
       prevTsSec = tsSec;
 
       const stationPressureMb =
@@ -541,9 +579,10 @@ class WeatherFlowClient {
       const solarRadiationWm2 =
         typeof row[11] === 'number' && Number.isFinite(row[11]) ? Math.max(0, Math.round(row[11])) : null;
 
-      // obs[12] = raw haptic rain accumulation (mm). Strictly ignore obs[18] (NearCast).
-      const rainMm = typeof row[12] === 'number' && Number.isFinite(row[12]) ? Math.max(0, row[12]) : 0;
-      const rainIn = mmToInches(rainMm);
+      // Strictly parse physical haptic rain: obs_st[12] interval mm ÷ 25.4 & obs_st[18] local day mm ÷ 25.4.
+      // Never read obs_st[19] (nc_rain) or obs_st[20] (Local Day NC Rain).
+      const rainIn = parseRawHapticRainIntervalIn(row);
+      const localDayRainIn = parseRawHapticLocalDayRainIn(row);
       const rawRateInHr = rainIn > 0 ? (rainIn / stepMin) * 60.0 : 0;
       const calBaseIn = calibrateRainIncrementBase(rainIn, rawRateInHr);
 
@@ -554,6 +593,7 @@ class WeatherFlowClient {
         gustMph,
         directionDeg: dirDeg,
         rawRainIn: rainIn,
+        localDayRainIn,
         calibratedRainBaseIn: calBaseIn,
         pressureInHg,
         dewPointF,
@@ -601,6 +641,11 @@ class WeatherFlowClient {
     );
 
     const obsRows: unknown[][] = Array.isArray(data?.obs) ? data.obs : [];
+    const rawBucketStepMin = Number(data?.bucket_step_minutes);
+    const bucketStepMin =
+      Number.isFinite(rawBucketStepMin) && rawBucketStepMin >= 1 && rawBucketStepMin <= 180
+        ? rawBucketStepMin
+        : 1.0;
     const results: StormObservation[] = [];
 
     for (const row of obsRows) {
@@ -634,8 +679,13 @@ class WeatherFlowClient {
         typeof row[10] === 'number' && Number.isFinite(row[10]) ? Math.max(0, row[10]) : null;
       const solarWm2 =
         typeof row[11] === 'number' && Number.isFinite(row[11]) ? Math.max(0, Math.round(row[11])) : null;
-      // obs[12] = raw haptic rain accumulation (mm). Strictly ignore obs[18] (NearCast).
-      const rainMm = typeof row[12] === 'number' && Number.isFinite(row[12]) ? Math.max(0, row[12]) : 0;
+
+      // Strictly parse physical haptic rain registers:
+      // obs_st[12] = 1-minute interval rain (mm ÷ 25.4 = in, × 60 for raw in/hr rate)
+      // obs_st[18] = Local Day Rain Accumulation (mm ÷ 25.4 = in)
+      // NEVER read obs_st[19] (nc_rain) or obs_st[20] (Local Day NC Rain).
+      const rainIn = parseRawHapticRainIntervalIn(row);
+      const localDayRainIn = parseRawHapticLocalDayRainIn(row);
 
       const strikeCount =
         typeof row[15] === 'number' && Number.isFinite(row[15]) ? Math.max(0, Math.floor(row[15])) : 0;
@@ -647,7 +697,6 @@ class WeatherFlowClient {
       const batteryVolts =
         typeof row[16] === 'number' && Number.isFinite(row[16]) && row[16] > 0 ? row[16] : null;
 
-      const rainIn = mmToInches(rainMm);
       const airTempF = tempC != null ? celsiusToFahrenheit(tempC) : null;
       const dewPointF =
         airTempF != null && humidityPct != null ? calculateDewPointF(airTempF, humidityPct) : null;
@@ -676,7 +725,8 @@ class WeatherFlowClient {
         uvIndex,
         batteryVolts,
         rainIntervalIn: rainIn,
-        rainRateInHr: rainIn * 60.0,
+        localDayRainIn,
+        rainRateInHr: (rainIn / bucketStepMin) * 60.0,
         lightningCount: strikeCount,
         lightningAvgDistanceMi,
         isRawObsSt: true,
@@ -739,8 +789,10 @@ class WeatherFlowClient {
           const lux = Math.max(0, Math.round(typeof ob[9] === 'number' ? ob[9] : 0));
           const uv = Math.max(0, typeof ob[10] === 'number' && Number.isFinite(ob[10]) ? ob[10] : 0);
           const solar = Math.max(0, Math.round(typeof ob[11] === 'number' ? ob[11] : 0));
-          // obs[12] = raw haptic rain accumulation (mm). Strictly ignore obs[18] (NearCast).
-          const rainMm = typeof ob[12] === 'number' && Number.isFinite(ob[12]) ? Math.max(0, ob[12]) : 0;
+          // Strictly parse physical haptic rain: obs_st[12] (1-min interval mm ÷ 25.4) & obs_st[18] (local day mm ÷ 25.4).
+          // NEVER read obs_st[19] (nc_rain) or obs_st[20] (Local Day NC Rain).
+          const rainIntervalIn = parseRawHapticRainIntervalIn(ob);
+          const localDayRainIn = parseRawHapticLocalDayRainIn(ob);
 
           const strikeCount =
             typeof ob[15] === 'number' && Number.isFinite(ob[15]) ? Math.max(0, Math.floor(ob[15])) : 0;
@@ -766,7 +818,8 @@ class WeatherFlowClient {
             illuminanceLux: lux,
             uvIndex: uv,
             solarRadiationWm2: solar,
-            rainIntervalIn: mmToInches(rainMm),
+            rainIntervalIn,
+            localDayRainIn,
             lightningCount: strikeCount,
             lightningAvgDistanceMi: validStrikeDistMi,
             batteryVolts: battery,

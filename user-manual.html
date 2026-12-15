@@ -788,7 +788,7 @@
 
         <div class="callout emerald" style="margin-top: 20px; margin-bottom: 0;">
           <div class="callout-title">Strict Zero-NearCast &amp; Zero-Placeholder Guarantee</div>
-          Tempest Wind connects directly to your Tempest hardware streams (<code>rapid_wind</code> and <code>obs_st</code>) and intentionally ignores WeatherFlow NearCast smoothed rain registers (<code>obs_st[18]</code>). Before a Personal Access Token is connected, every telemetry readout across Dashboard, Storm Center, History, and Wind Alerts displays <code>--</code> with a neutral <code>1.00x</code> default Rain Gauge Trim.
+          Tempest Wind connects directly to your Tempest hardware streams (<code>rapid_wind</code> and <code>obs_st</code>), reading strictly physical haptic rain registers (<code>obs_st[12]</code> interval &amp; <code>obs_st[18]</code> local day) and never reading WeatherFlow NearCast modeled rain registers (<code>obs_st[19]</code> / <code>obs_st[20]</code> <code>nc_rain</code>). Before a Personal Access Token is connected, every telemetry readout across Dashboard, Storm Center, History, and Wind Alerts displays <code>--</code> with a neutral <code>1.00x</code> default Rain Gauge Trim.
         </div>
       </div>
 
@@ -1069,7 +1069,7 @@
 
       <h2>3.1 Raw Hardware Register Mapping (Zero NearCast)</h2>
       <p>
-        Tempest Wind subscribes to <code>listen_rapid_start</code> (3-second ultrasonic wind bursts, shown as <span class="ui-pill emerald">LIVE • 3s</span>) and <code>listen_start</code> (1-minute full sensor observations <code>obs_st</code>, instant rain onset <code>evt_precip</code>, and instant lightning strikes <code>evt_strike</code>). WeatherFlow NearCast rain values (<code>obs_st[18]</code>) are deliberately ignored.
+        Tempest Wind subscribes to <code>listen_rapid_start</code> (3-second ultrasonic wind bursts, shown as <span class="ui-pill emerald">LIVE • 3s</span>) and <code>listen_start</code> (1-minute full sensor observations <code>obs_st</code>, instant rain onset <code>evt_precip</code>, and instant lightning strikes <code>evt_strike</code>). Rainfall reads strictly physical haptic <code>obs_st[12]</code> and <code>obs_st[18]</code>; WeatherFlow NearCast modeled rain values (<code>obs_st[19]</code> &amp; <code>obs_st[20]</code> / <code>nc_rain</code>) are never read.
       </p>
 
       <table class="allow-split">
@@ -1119,10 +1119,10 @@
             <td>UV &amp; Solar tile, clear-sky cover ratio, Cold Pool night check</td>
           </tr>
           <tr>
-            <td><code>obs_st[12]</code></td>
+            <td><code>obs_st[12, 18]</code></td>
             <td>Raw Haptic Rain (mm)</td>
-            <td><code>mm × 0.0393701 → in</code>; rate = <code>rainIn × 60 in/hr</code></td>
-            <td>Rain Today (midnight sum), Gauge-Calibrated Rain (× Trim)</td>
+            <td><code>mm ÷ 25.4 → in</code>; 1-min rate = <code>obs_st[12] in × 60 in/hr</code>; local day = <code>obs_st[18]</code> or summed <code>obs_st[12]</code></td>
+            <td>Rain Today, Storm &amp; History totals, Gauge-Calibrated Rain (× Trim)</td>
           </tr>
           <tr>
             <td><code>obs_st[14, 15]</code></td>

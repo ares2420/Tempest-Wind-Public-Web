@@ -14,7 +14,7 @@ A real-time, zero-backend web dashboard built for **WeatherFlow Tempest** weathe
 
 * **100% Raw Tempest Hardware Telemetry (Zero NearCast):**
   * Connects directly to WeatherFlow's official WebSocket (`wss://ws.weatherflow.com/swd/data`) and REST observation endpoints (`https://weatherflow.com`).
-  * Reads raw haptic rain accumulation (`obs_st[12]`) and native wind registers (`m/s` converted to US Imperial `mph`, `°F`, `in`, `inHg`, `ft`) while deliberately ignoring NearCast modeled rain (`obs_st[18]`).
+  * Reads raw haptic rain accumulation (`obs_st[12]` interval & `obs_st[18]` local day) and native wind registers (`m/s` converted to US Imperial `mph`, `°F`, `in`, `inHg`, `ft`) while strictly ignoring NearCast modeled rain (`obs_st[19]` & `obs_st[20]` / `nc_rain`).
   * Multi-station and multi-device support via an automatic **Select Station / Device** dropdown for accounts with multiple Tempest units (e.g., rooftop vs. yard sensors).
 * **Automatic GPS Topographic & Map Microclimate Calibration:**
   * Uses your official WeatherFlow station elevation and sensor mounting height (`agl`, up to `30 m / 100 ft`) to compute WMO / Wieringa log-law 10 m open-terrain wind transfers.

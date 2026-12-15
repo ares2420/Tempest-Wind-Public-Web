@@ -635,6 +635,10 @@ export function adjustHistoryPointsForOpenTerrain(
   });
 }
 
+/**
+ * Rain calibration helpers applied strictly to true raw Tempest haptic sensor
+ * increments (obs_st[12] in mm ÷ 25.4) — never WeatherFlow NearCast nc_rain (obs_st[19] / [20]).
+ */
 export function rainCalibrationBaseMultiplier(rawRateInHr: number): number {
   return rawRateInHr >= RAIN_HEAVY_THRESHOLD_IN_HR
     ? RAIN_HEAVY_BASE_MULTIPLIER
