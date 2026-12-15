@@ -475,6 +475,7 @@ export interface PrecipitationPhaseAnalysis {
   coolingRegimeLabel: string;
   valleyColdPoolStage: ValleyColdPoolStage;
   valleyColdPoolBadgeLabel: string | null;
+  valleyColdPoolPillLabel: string | null;
   dewPointSpreadF: number;
   fogRisk: boolean;
   isActiveFog: boolean;

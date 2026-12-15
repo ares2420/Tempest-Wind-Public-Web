@@ -1587,9 +1587,24 @@ export function classifyPrecipitationPhase(params: {
 
   const isColdPoolActive = valleyColdPoolStage !== ValleyColdPoolStage.INACTIVE;
   const isStage2Saturation = valleyColdPoolStage === ValleyColdPoolStage.STAGE_2_SATURATION;
+
+  // Temperature-Gated Frost Label: only display / Frost or Frost Risk when Air Temp <= 36.0°F or Wet Bulb <= 34.0°F
+  const isFrostTempEligible = airTempF <= 36.0 || wetBulbTempF <= 34.0;
+
   const valleyColdPoolBadgeLabel =
     valleyColdPoolStage === ValleyColdPoolStage.STAGE_2_SATURATION
-      ? 'Valley Cold Pool • Fog / Frost Risk'
+      ? isFrostTempEligible
+        ? 'Valley Cold Pool • Fog / Frost Risk'
+        : 'Valley Cold Pool • Fog'
+      : valleyColdPoolStage === ValleyColdPoolStage.STAGE_1_INVERSION
+      ? 'Valley Cold Pool'
+      : null;
+
+  const valleyColdPoolPillLabel =
+    valleyColdPoolStage === ValleyColdPoolStage.STAGE_2_SATURATION
+      ? isFrostTempEligible
+        ? 'Valley Cold Pool • Fog/Frost'
+        : 'Valley Cold Pool • Fog'
       : valleyColdPoolStage === ValleyColdPoolStage.STAGE_1_INVERSION
       ? 'Valley Cold Pool'
       : null;
@@ -1650,7 +1665,9 @@ export function classifyPrecipitationPhase(params: {
       deltaTF >= 2.0 ? 'Evaporative Precip Cooling' : 'Saturated / Evaporative Cooling';
   } else if (isStage2Saturation) {
     coolingRegime = CoolingRegime.VALLEY_COLD_POOL;
-    coolingRegimeLabel = 'Valley Cold Pool • Fog / Frost Risk';
+    coolingRegimeLabel = isFrostTempEligible
+      ? 'Valley Cold Pool • Fog / Frost Risk'
+      : 'Valley Cold Pool • Fog';
   } else if (isColdPoolActive) {
     coolingRegime = CoolingRegime.VALLEY_COLD_POOL;
     coolingRegimeLabel = 'Surface Cold-Pool Inversion';
@@ -1669,17 +1686,19 @@ export function classifyPrecipitationPhase(params: {
   }
 
   // Surface Hazard (Black Ice / Frost) scaled proportionally by Valley Cold Pool depth
+  // Strictly gate Frost Advisory on Air Temp <= 36.0°F or Wet Bulb <= 34.0°F
   let surfaceHazard = SurfaceHazardRisk.NONE;
   const wetGround = rainAccum12HrIn >= 0.02 || isActivePrecip;
   if (wetGround && (airTempF <= 33.0 || (isColdPoolActive && effectiveSurfaceTempF <= 31.8))) {
     surfaceHazard = SurfaceHazardRisk.BLACK_ICE;
   } else if (
     !isActivePrecip &&
+    isFrostTempEligible &&
     solarRadiationWm2 < 80 &&
     rawAvgWindMph <= (basin.enabled ? basin.effectiveCalmWindMph + 0.5 : 5.5) &&
     spreadF <= (basin.enabled ? basin.effectiveDewPointSpreadF + 0.5 : 4.5) &&
     dewPointF <= 35.0 &&
-    (airTempF <= basin.frostAirTempCutoffF || effectiveSurfaceTempF <= 33.5)
+    (airTempF <= Math.min(36.0, basin.frostAirTempCutoffF) || effectiveSurfaceTempF <= 33.5)
   ) {
     surfaceHazard = SurfaceHazardRisk.FROST;
   }
@@ -1773,11 +1792,13 @@ export function classifyPrecipitationPhase(params: {
       );
     } else if (isStage2Saturation) {
       sentences.push(
-        `Stage 2 Valley Cold Pool • Fog / Frost Risk ACTIVE (GPS Δz +${Math.round(basin.reliefFt)} ft, spread ${spreadF.toFixed(1)}°F ≤ ${basin.effectiveDewPointSpreadF.toFixed(1)}°F): calm nocturnal drainage is driving -${activeFeelsLikeOffsetF.toFixed(1)}°F surface cold pooling with ground fog & frost potential.`
+        isFrostTempEligible
+          ? `Stage 2 Valley Cold Pool • Fog / Frost Risk ACTIVE (GPS Δz +${Math.round(basin.reliefFt)} ft, spread ${spreadF.toFixed(1)}°F ≤ ${basin.effectiveDewPointSpreadF.toFixed(1)}°F): calm nocturnal drainage is driving -${activeFeelsLikeOffsetF.toFixed(1)}°F surface cold pooling with ground fog & frost potential.`
+          : `Stage 2 Valley Cold Pool • Fog ACTIVE (GPS Δz +${Math.round(basin.reliefFt)} ft, spread ${spreadF.toFixed(1)}°F ≤ ${basin.effectiveDewPointSpreadF.toFixed(1)}°F): calm nocturnal drainage is driving -${activeFeelsLikeOffsetF.toFixed(1)}°F surface pooling with valley fog potential.`
       );
     } else if (isColdPoolActive) {
       sentences.push(
-        `Stage 1 Surface Cold-Pool Inversion (GPS Δz +${Math.round(basin.reliefFt)} ft / +${Math.round(basin.reliefMeters)} m): calm night winds (${rawAvgWindMph.toFixed(1)} mph) are pooling dense cold air in the basin (-${activeFeelsLikeOffsetF.toFixed(1)}°F microclimate offset). Escalates to Fog/Frost Risk if spread drops ≤ ${basin.effectiveDewPointSpreadF.toFixed(1)}°F.`
+        `Stage 1 Surface Cold-Pool Inversion (GPS Δz +${Math.round(basin.reliefFt)} ft / +${Math.round(basin.reliefMeters)} m): calm night winds (${rawAvgWindMph.toFixed(1)} mph) are pooling dense cold air in the basin (-${activeFeelsLikeOffsetF.toFixed(1)}°F microclimate offset). Escalates to ${isFrostTempEligible ? 'Fog / Frost Risk' : 'Valley Cold Pool • Fog'} if spread drops ≤ ${basin.effectiveDewPointSpreadF.toFixed(1)}°F.`
       );
     } else if (boundaryLayerState === BoundaryLayerState.CAPPED_STABLE_LAYER) {
       sentences.push(
@@ -1824,7 +1845,7 @@ export function classifyPrecipitationPhase(params: {
           ? `Valley Cold Pool • Fog / Frost Risk (Δz ${Math.round(basin.reliefFt)} ft · T ${airTempF.toFixed(1)}°F, Td ${dewPointF.toFixed(1)}°F)`
           : `${boundaryLayerLabel} (T ${airTempF.toFixed(1)}°F, Td ${dewPointF.toFixed(1)}°F) supports surface frost`
         : isStage2Saturation
-        ? `Valley Cold Pool • Fog / Frost Risk (Δz ${Math.round(basin.reliefFt)} ft · Spread ${spreadF.toFixed(1)}°F)`
+        ? `${isFrostTempEligible ? 'Valley Cold Pool • Fog / Frost Risk' : 'Valley Cold Pool • Fog'} (Δz ${Math.round(basin.reliefFt)} ft · Spread ${spreadF.toFixed(1)}°F)`
         : isColdPoolActive
         ? `Surface Cold-Pool Inversion (Δz ${Math.round(basin.reliefFt)} ft · Calm ${rawAvgWindMph.toFixed(1)} mph · Spread ${spreadF.toFixed(1)}°F)`
         : isActiveFog
@@ -1847,6 +1868,7 @@ export function classifyPrecipitationPhase(params: {
       coolingRegimeLabel,
       valleyColdPoolStage,
       valleyColdPoolBadgeLabel,
+      valleyColdPoolPillLabel,
       dewPointSpreadF: spreadF,
       fogRisk,
       isActiveFog,
@@ -1873,6 +1895,7 @@ export function classifyPrecipitationPhase(params: {
     coolingRegimeLabel,
     valleyColdPoolStage: ValleyColdPoolStage.INACTIVE,
     valleyColdPoolBadgeLabel: null,
+    valleyColdPoolPillLabel: null,
     dewPointSpreadF: spreadF,
     fogRisk: false,
     isActiveFog: false,

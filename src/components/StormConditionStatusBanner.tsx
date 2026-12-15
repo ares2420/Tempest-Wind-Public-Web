@@ -207,17 +207,19 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
     if (phaseAnalysis.valleyColdPoolStage !== ValleyColdPoolStage.INACTIVE) {
       const isStage2 =
         phaseAnalysis.valleyColdPoolStage === ValleyColdPoolStage.STAGE_2_SATURATION;
+      const pillLabel =
+        phaseAnalysis.valleyColdPoolPillLabel ??
+        (isStage2 ? 'Valley Cold Pool • Fog' : 'Valley Cold Pool');
+      const marqueeLabel = phaseAnalysis.valleyColdPoolBadgeLabel ?? pillLabel;
       coActivePills.push({
         id: 'valley-cold-pool',
-        label: isStage2 ? 'Valley Cold Pool • Fog/Frost' : 'Valley Cold Pool',
+        label: pillLabel,
         toneClass: isStage2
           ? 'bg-amber-500/15 text-amber-800 dark:text-amber-200 border-amber-500/45'
           : 'bg-sky-500/15 text-sky-800 dark:text-sky-200 border-sky-500/45',
       });
       coActiveSubtextParts.push(
-        isStage2
-          ? `Valley Cold Pool • Fog / Frost Risk (Δz ${Math.round(phaseAnalysis.basinReliefFt)} ft)`
-          : `Valley Cold Pool (Δz ${Math.round(phaseAnalysis.basinReliefFt)} ft)`
+        `${marqueeLabel} (Δz ${Math.round(phaseAnalysis.basinReliefFt)} ft)`
       );
     }
 
