@@ -3,9 +3,12 @@ import {
   AlertTriangle,
   Bell,
   BellOff,
+  Check,
   CheckCircle2,
   CloudLightning,
   CloudRain,
+  Copy,
+  Download,
   Gauge,
   Minus,
   Plus,
@@ -16,6 +19,8 @@ import {
 import {
   InAppAlert,
   LiveWindTick,
+  RapidWindGustSpike,
+  StormObservation,
   StormSystemLifecycleStage,
   StormTelemetrySummary,
   SurfaceHazardRisk,
@@ -34,6 +39,8 @@ import {
   clamp,
   convertWindFromMph,
   degreesToCardinal,
+  formatNwsPeakStamp,
+  formatTimeHMS,
   formatWindValue,
   windUnitLabel,
 } from '../engine/units';
@@ -49,6 +56,8 @@ interface WindAlertsScreenProps {
   telemetry: WindTelemetry;
   liveTick: LiveWindTick;
   stormSummary: StormTelemetrySummary;
+  observations24h: StormObservation[];
+  rapidWindSpikes: RapidWindGustSpike[];
   isPressureFallWatchActive: boolean;
   alertHistory: InAppAlert[];
   onUpdatePreferences: (updater: (prev: TempestPreferences) => TempestPreferences) => void;
@@ -134,6 +143,8 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
   telemetry,
   liveTick,
   stormSummary,
+  observations24h,
+  rapidWindSpikes,
   isPressureFallWatchActive,
   alertHistory,
   onUpdatePreferences,
@@ -144,6 +155,8 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
 }) => {
   const [notifPerm, setNotifPerm] = useState(() => getNotificationPermission());
   const [alertFilter, setAlertFilter] = useState<AlertFilterCategory>('all');
+  const [isGustLogExpanded, setIsGustLogExpanded] = useState(false);
+  const [copiedNwsReport, setCopiedNwsReport] = useState(false);
   const {
     windUnit,
     alertsEnabled,
@@ -237,6 +250,20 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
   );
 
   const activePeakGustMph = Math.max(liveTick.gustMph, stormSummary.committedPeakGustMph);
+  const activePeakIsLive =
+    liveTick.lastUpdatedMs > 0 && liveTick.gustMph >= stormSummary.committedPeakGustMph;
+  const activePeakDirDeg = activePeakIsLive
+    ? liveTick.peakGustDirectionDeg ?? liveTick.directionDeg
+    : stormSummary.peakGustDirectionDeg;
+  const activePeakTimestampMs = activePeakIsLive
+    ? liveTick.peakGustTimestampMs ?? liveTick.lastUpdatedMs
+    : stormSummary.peakGustTimestampMs;
+  const activePeakStamp = formatNwsPeakStamp(
+    activePeakDirDeg,
+    activePeakTimestampMs,
+    stationConnection.timezoneId
+  );
+
   const gustTriggered = alertsEnabled && isLiveData && activePeakGustMph >= gustThresholdMph;
   const gustProgressPct = Math.min(100, (activePeakGustMph / Math.max(1, gustThresholdMph)) * 100);
 
@@ -245,6 +272,213 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
     stormSummary.hasConfirmedLightning &&
     stormSummary.closestStrikeMi != null &&
     stormSummary.closestStrikeMi <= lightningAlertDistanceMi;
+
+  // 24h Peak Gust Threshold Log (backfilled from obs_st history + live 3s rapid_wind spikes)
+  const thresholdGustLog = useMemo(() => {
+    const cutoffMs = Date.now() - 24 * 3600_000;
+    const qualifyingSpikes = rapidWindSpikes.filter(
+      (s) => s.timestampMs >= cutoffMs && s.gustMph >= clampedGustMph
+    );
+
+    interface GustLogRow {
+      id: string;
+      timestampMs: number;
+      directionDeg: number;
+      rawGustMph: number;
+      est10mGustMph: number;
+      source: 'rapid_wind' | 'obs_st';
+    }
+
+    const rows: GustLogRow[] = [];
+
+    for (const spike of qualifyingSpikes) {
+      const est = estimateOpenTerrainWind(
+        spike.avgMph,
+        spike.gustMph,
+        spike.directionDeg,
+        openTerrainTrim,
+        siteCalibration,
+        true
+      );
+      rows.push({
+        id: `rw_${spike.timestampMs}`,
+        timestampMs: spike.timestampMs,
+        directionDeg: spike.directionDeg,
+        rawGustMph: spike.gustMph,
+        est10mGustMph: est.estPeakGustMph,
+        source: 'rapid_wind',
+      });
+    }
+
+    for (const obs of observations24h) {
+      if (obs.timestampMs < cutoffMs || obs.gustMph < clampedGustMph) continue;
+      // Prefer exact second-level rapid_wind timestamp when a live spike matches this 1-minute obs_st bucket
+      const coveredByRapid = qualifyingSpikes.some(
+        (s) => Math.abs(s.timestampMs - obs.timestampMs) <= 55_000 && s.gustMph >= obs.gustMph - 0.5
+      );
+      if (coveredByRapid) continue;
+
+      const est = estimateOpenTerrainWind(
+        obs.avgMph,
+        obs.gustMph,
+        obs.directionDeg,
+        openTerrainTrim,
+        siteCalibration,
+        true
+      );
+      rows.push({
+        id: `obs_${obs.timestampMs}`,
+        timestampMs: obs.timestampMs,
+        directionDeg: obs.directionDeg,
+        rawGustMph: obs.gustMph,
+        est10mGustMph: est.estPeakGustMph,
+        source: 'obs_st',
+      });
+    }
+
+    rows.sort((a, b) => b.timestampMs - a.timestampMs);
+    return rows;
+  }, [observations24h, rapidWindSpikes, clampedGustMph, openTerrainTrim, siteCalibration]);
+
+  const formatLocalDateShort = (timestampMs: number): string => {
+    const dt = new Date(timestampMs);
+    if (stationConnection.timezoneId) {
+      try {
+        return new Intl.DateTimeFormat('en-US', {
+          timeZone: stationConnection.timezoneId,
+          month: 'short',
+          day: 'numeric',
+        }).format(dt);
+      } catch {
+        // Fallback below
+      }
+    }
+    return dt.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  };
+
+  const formatLocalDateIso = (timestampMs: number): string => {
+    const dt = new Date(timestampMs);
+    if (stationConnection.timezoneId) {
+      try {
+        return new Intl.DateTimeFormat('en-CA', {
+          timeZone: stationConnection.timezoneId,
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(dt);
+      } catch {
+        // Fallback below
+      }
+    }
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  };
+
+  const todayDateKey = formatLocalDateIso(Date.now());
+
+  const handleCopyNwsReport = async () => {
+    const stationLabel = stationConnection.stationName || 'Tempest Station';
+    const tzLabel = stationConnection.timezoneId || 'Local Time';
+    const maxRaw = thresholdGustLog.reduce((best, r) => (r.rawGustMph > best.rawGustMph ? r : best), thresholdGustLog[0]);
+    const max10m = thresholdGustLog.reduce((best, r) => (r.est10mGustMph > best.est10mGustMph ? r : best), thresholdGustLog[0]);
+
+    const headerLines = [
+      `NWS Peak Gust Threshold Report — ${stationLabel}`,
+      `Window: Last 24 Hours | Threshold: >= ${formatWindValue(clampedGustMph, windUnit, 0)} ${uLabel} | Count: ${thresholdGustLog.length}`,
+      `Timezone: ${tzLabel} | Generated: ${formatLocalDateIso(Date.now())} ${formatTimeHMS(Date.now(), stationConnection.timezoneId)}`,
+    ];
+
+    if (maxRaw && max10m) {
+      headerLines.push(
+        `Max Raw Gust: ${formatWindValue(maxRaw.rawGustMph, windUnit)} ${uLabel} ${formatNwsPeakStamp(maxRaw.directionDeg, maxRaw.timestampMs, stationConnection.timezoneId)}`,
+        `Max 10m Open-Terrain Gust: ${formatWindValue(max10m.est10mGustMph, windUnit)} ${uLabel} ${formatNwsPeakStamp(max10m.directionDeg, max10m.timestampMs, stationConnection.timezoneId)}`
+      );
+    }
+
+    headerLines.push('', 'Date       | Time (HH:MM:SS) | Dir        | Raw Gust   | 10m Open-Terrain');
+    headerLines.push('-------------------------------------------------------------------------');
+
+    const rowLines = thresholdGustLog.map((row) => {
+      const dateStr = formatLocalDateIso(row.timestampMs);
+      const timeStr = formatTimeHMS(row.timestampMs, stationConnection.timezoneId).padEnd(15, ' ');
+      const dirStr = `${degreesToCardinal(row.directionDeg)} (${Math.round(row.directionDeg)}°)`.padEnd(10, ' ');
+      const rawStr = `${formatWindValue(row.rawGustMph, windUnit)} ${uLabel}`.padEnd(10, ' ');
+      const estStr = `${formatWindValue(row.est10mGustMph, windUnit)} ${uLabel}`;
+      return `${dateStr} | ${timeStr} | ${dirStr} | ${rawStr} | ${estStr}`;
+    });
+
+    const reportText = [...headerLines, ...rowLines].join('\n');
+
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(reportText);
+      } else {
+        throw new Error('Clipboard API unavailable');
+      }
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = reportText;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } finally {
+        document.body.removeChild(ta);
+      }
+    }
+
+    setCopiedNwsReport(true);
+    window.setTimeout(() => setCopiedNwsReport(false), 2400);
+  };
+
+  const handleExportGustCsv = () => {
+    const unitKey = uLabel.replace(/[^a-zA-Z0-9]/g, '');
+    const headers = [
+      'Timestamp_ISO',
+      'Local_Date',
+      'Local_Time_HMS',
+      'Direction_Cardinal',
+      'Direction_Deg',
+      `Raw_Gust_${unitKey}`,
+      `Open_Terrain_10m_Gust_${unitKey}`,
+      'Source',
+    ];
+    const escapeCell = (val: string | number) => {
+      const s = String(val);
+      return s.includes(',') || s.includes('"') || s.includes('\n')
+        ? `"${s.replace(/"/g, '""')}"`
+        : s;
+    };
+    const lines = [
+      headers.join(','),
+      ...thresholdGustLog.map((row) =>
+        [
+          new Date(row.timestampMs).toISOString(),
+          formatLocalDateIso(row.timestampMs),
+          formatTimeHMS(row.timestampMs, stationConnection.timezoneId),
+          degreesToCardinal(row.directionDeg),
+          Math.round(row.directionDeg),
+          convertWindFromMph(row.rawGustMph, windUnit).toFixed(1),
+          convertWindFromMph(row.est10mGustMph, windUnit).toFixed(1),
+          row.source,
+        ]
+          .map(escapeCell)
+          .join(',')
+      ),
+    ];
+
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `tempest-peak-gust-log-${todayDateKey}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
 
   const alertCategoryCounts = useMemo(() => {
     const counts: Record<AlertFilterCategory, number> = {
@@ -474,11 +708,11 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
 
           {/* Live Threshold Progress Bar */}
           <div>
-            <div className="flex justify-between text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400 mb-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400 mb-1.5">
               <span>
                 Window Peak:{' '}
                 {isLiveData
-                  ? `${formatWindValue(activePeakGustMph, windUnit)} ${uLabel} (${degreesToCardinal(stormSummary.peakGustDirectionDeg || liveTick.directionDeg)})`
+                  ? `${formatWindValue(activePeakGustMph, windUnit)} ${uLabel} (${activePeakStamp || degreesToCardinal(activePeakDirDeg)})`
                   : '--'}
               </span>
               <span>{isLiveData ? `${Math.round(gustProgressPct)}% of trigger` : '--'}</span>
@@ -747,6 +981,177 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
             />
           </div>
         </div>
+      </div>
+
+      {/* Collapsible Peak Gust Threshold Log (Collapsed by Default with + / − Pill) */}
+      <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5">
+        <div className="flex items-start sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <Wind
+              className={`w-4 h-4 mt-0.5 shrink-0 ${
+                thresholdGustLog.length > 0 ? 'text-amber-500' : 'text-slate-400'
+              }`}
+            />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Peak Gust Threshold Log
+                </h3>
+                <span
+                  className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono-tabular font-semibold border whitespace-nowrap ${
+                    thresholdGustLog.length > 0
+                      ? 'bg-amber-500/12 border-amber-500/40 text-amber-700 dark:text-amber-300'
+                      : 'bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border-[#DCE3EE] dark:border-[#1E293B] text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {isLiveData
+                    ? `${thresholdGustLog.length} ${thresholdGustLog.length === 1 ? 'gust' : 'gusts'} ≥ ${formatWindValue(clampedGustMph, windUnit, 0)} ${uLabel} (24h)`
+                    : '--'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                Every threshold-exceeding gust from 24h obs_st history &amp; live rapid_wind spikes (no 60-min dedup cooldown)
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setIsGustLogExpanded((prev) => !prev)}
+            aria-expanded={isGustLogExpanded}
+            aria-label={
+              isGustLogExpanded
+                ? 'Collapse Peak Gust Threshold Log'
+                : 'Expand Peak Gust Threshold Log'
+            }
+            className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-[#EEF2F7] dark:bg-[#1A2234] border border-[#DCE3EE] dark:border-[#1E293B] text-slate-700 dark:text-slate-200 hover:border-sky-500 hover:text-sky-600 dark:hover:text-sky-400 transition-colors shrink-0 cursor-pointer"
+          >
+            {isGustLogExpanded ? (
+              <Minus className="w-4 h-4" />
+            ) : (
+              <Plus className="w-4 h-4" />
+            )}
+          </button>
+        </div>
+
+        {isGustLogExpanded && (
+          <div className="mt-4 pt-3.5 border-t border-[#E6ECF5] dark:border-[#1E293B] space-y-3">
+            {/* Action Bar: 1-Tap Copy NWS Report & Export Gust CSV */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
+                {thresholdGustLog.length > 0
+                  ? `Showing ${thresholdGustLog.length} threshold-exceeding ${thresholdGustLog.length === 1 ? 'gust' : 'gusts'} (newest first)`
+                  : `Threshold: ≥ ${formatWindValue(clampedGustMph, windUnit, 0)} ${uLabel}`}
+              </span>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopyNwsReport}
+                  disabled={thresholdGustLog.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-white dark:bg-sky-400 dark:text-slate-950 hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer whitespace-nowrap"
+                >
+                  {copiedNwsReport ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Copied!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy NWS Report</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportGustCsv}
+                  disabled={thresholdGustLog.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#EEF2F7] dark:bg-[#1A2234] border border-[#DCE3EE] dark:border-[#1E293B] text-slate-800 dark:text-slate-100 hover:border-sky-500 disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export Gust CSV</span>
+                </button>
+              </div>
+            </div>
+
+            {thresholdGustLog.length === 0 ? (
+              <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/65 border border-[#E6ECF5] dark:border-[#1E293B] px-4 py-5 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400 text-center">
+                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                <span>
+                  {isLiveData
+                    ? `No gusts ≥ ${formatWindValue(clampedGustMph, windUnit, 0)} ${uLabel} recorded in the last 24 hours.`
+                    : 'Connect a station in Settings to populate the 24-hour Peak Gust Threshold Log.'}
+                </span>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-[#E6ECF5] dark:border-[#1E293B] overflow-hidden">
+                <div className="max-h-[360px] overflow-y-auto">
+                  <table className="w-full table-fixed border-collapse text-left">
+                    <thead className="sticky top-0 z-10 bg-[#F4F6FA] dark:bg-[#0B0F17] border-b border-[#E6ECF5] dark:border-[#1E293B]">
+                      <tr className="text-[10px] sm:text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        <th className="w-[33%] sm:w-[30%] px-2 sm:px-3.5 py-2 font-semibold">
+                          <span className="sm:hidden">Time</span>
+                          <span className="hidden sm:inline">Timestamp (HH:MM:SS)</span>
+                        </th>
+                        <th className="w-[17%] sm:w-[20%] px-1.5 sm:px-3 py-2 font-semibold">
+                          <span className="sm:hidden">Dir</span>
+                          <span className="hidden sm:inline">Direction</span>
+                        </th>
+                        <th className="w-[24%] sm:w-[25%] px-1.5 sm:px-3 py-2 font-semibold text-right">
+                          <span className="sm:hidden">Raw</span>
+                          <span className="hidden sm:inline">Raw Gust</span>
+                        </th>
+                        <th className="w-[26%] sm:w-[25%] px-2 sm:px-3.5 py-2 font-semibold text-right">
+                          <span className="sm:hidden">10m Est</span>
+                          <span className="hidden sm:inline">10m Open-Terrain Gust</span>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E6ECF5] dark:divide-[#1E293B] bg-white dark:bg-[#111827]">
+                      {thresholdGustLog.map((row) => {
+                        const rowDateIso = formatLocalDateIso(row.timestampMs);
+                        const isToday = rowDateIso === todayDateKey;
+                        return (
+                          <tr
+                            key={row.id}
+                            className="hover:bg-[#F8FAFC] dark:hover:bg-[#0B0F17]/50 transition-colors"
+                          >
+                            <td className="px-2 sm:px-3.5 py-2 font-mono-tabular text-[11px] sm:text-xs text-slate-800 dark:text-slate-100 align-middle">
+                              <div className="leading-tight whitespace-nowrap">
+                                {formatTimeHMS(row.timestampMs, stationConnection.timezoneId)}
+                              </div>
+                              {!isToday && (
+                                <div className="text-[10px] text-slate-400 dark:text-slate-500 leading-tight">
+                                  {formatLocalDateShort(row.timestampMs)}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-1.5 sm:px-3 py-2 font-mono-tabular text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200 align-middle whitespace-nowrap">
+                              {degreesToCardinal(row.directionDeg)}
+                              <span className="hidden sm:inline font-normal text-slate-400 dark:text-slate-500">
+                                {' '}
+                                ({Math.round(row.directionDeg)}°)
+                              </span>
+                            </td>
+                            <td className="px-1.5 sm:px-3 py-2 font-mono-tabular text-[11px] sm:text-xs font-bold text-amber-600 dark:text-amber-400 text-right align-middle whitespace-nowrap">
+                              {formatWindValue(row.rawGustMph, windUnit)}{' '}
+                              <span className="text-[10px] font-semibold opacity-80">{uLabel}</span>
+                            </td>
+                            <td className="px-2 sm:px-3.5 py-2 font-mono-tabular text-[11px] sm:text-xs font-bold text-sky-600 dark:text-sky-400 text-right align-middle whitespace-nowrap">
+                              {formatWindValue(row.est10mGustMph, windUnit)}{' '}
+                              <span className="text-[10px] font-semibold opacity-80">{uLabel}</span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Persisted & Backfilled Recent Alert Log */}

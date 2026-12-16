@@ -308,8 +308,17 @@ export interface LiveWindTick {
   lullMph: number;
   avg1mMph: number;
   directionDeg: number;
+  peakGustDirectionDeg?: number;
+  peakGustTimestampMs?: number;
   beaufortDescription: string;
   lastUpdatedMs: number;
+}
+
+export interface RapidWindGustSpike {
+  timestampMs: number;
+  gustMph: number;
+  avgMph: number;
+  directionDeg: number;
 }
 
 export interface WindSample {
@@ -408,6 +417,10 @@ export interface StormTelemetrySummary {
   observations: StormObservation[];
   committedPeakGustMph: number;
   peakGustDirectionDeg: number;
+  peakGustTimestampMs: number | null;
+  peak10mGustMph: number;
+  peak10mGustDirectionDeg: number;
+  peak10mGustTimestampMs: number | null;
   avgWindMph: number;
   liveRainRateInHr: number;
   rainAccumIn: number;
@@ -647,6 +660,10 @@ export const EMPTY_STORM_SUMMARY: StormTelemetrySummary = {
   observations: [],
   committedPeakGustMph: 0,
   peakGustDirectionDeg: 0,
+  peakGustTimestampMs: null,
+  peak10mGustMph: 0,
+  peak10mGustDirectionDeg: 0,
+  peak10mGustTimestampMs: null,
   avgWindMph: 0,
   liveRainRateInHr: 0,
   rainAccumIn: 0,

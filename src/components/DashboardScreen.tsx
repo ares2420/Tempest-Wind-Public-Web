@@ -52,6 +52,7 @@ import {
 import {
   beaufortDescriptionForMph,
   convertWindFromMph,
+  formatNwsPeakStamp,
   formatWindValue,
   windUnitLabel,
 } from '../engine/units';
@@ -85,10 +86,14 @@ interface DashboardScreenProps {
   gustDistribution24h: DistributionBin[];
   windDistribution24h: DistributionBin[];
   peak24hGustMph: number;
+  peak24hGustDirectionDeg?: number;
+  peak24hGustTimestampMs?: number | null;
   peak24hWindMph: number;
   adjustedGustDistribution24h: DistributionBin[];
   adjustedWindDistribution24h: DistributionBin[];
   adjustedPeak24hGustMph: number;
+  adjustedPeak24hGustDirectionDeg?: number;
+  adjustedPeak24hGustTimestampMs?: number | null;
   adjustedPeak24hWindMph: number;
   sampleCount24h: number;
   onSelectCompass10mMode: (is10m: boolean) => void;
@@ -118,10 +123,14 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   gustDistribution24h,
   windDistribution24h,
   peak24hGustMph,
+  peak24hGustDirectionDeg,
+  peak24hGustTimestampMs,
   peak24hWindMph,
   adjustedGustDistribution24h,
   adjustedWindDistribution24h,
   adjustedPeak24hGustMph,
+  adjustedPeak24hGustDirectionDeg,
+  adjustedPeak24hGustTimestampMs,
   adjustedPeak24hWindMph,
   sampleCount24h,
   onSelectCompass10mMode,
@@ -543,6 +552,15 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                   </span>
                   <span className="text-[10px] font-mono text-slate-500">{uLabel}</span>
                 </div>
+                {isLiveData && (liveTick.peakGustTimestampMs || liveTick.lastUpdatedMs) > 0 && (
+                  <div className="text-[9.5px] font-mono-tabular text-slate-500 dark:text-slate-400 mt-0.5 leading-tight truncate">
+                    {formatNwsPeakStamp(
+                      liveTick.peakGustDirectionDeg ?? liveTick.directionDeg,
+                      liveTick.peakGustTimestampMs ?? liveTick.lastUpdatedMs,
+                      stationConnection.timezoneId
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="rounded-[14px] bg-[#F4F6FA] dark:bg-[#0B0F17]/65 border border-[#E6ECF5] dark:border-[#1E293B] px-2.5 py-2.5 text-center">
@@ -589,6 +607,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             alertsEnabled={alertsEnabled}
             siteCalibration={siteCalibration}
             isLiveData={isLiveData}
+            timezoneId={stationConnection.timezoneId}
             onTrimChanged={onUpdateOpenTerrainTrim}
           />
 
@@ -597,14 +616,19 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             gustDistribution24h={gustDistribution24h}
             windDistribution24h={windDistribution24h}
             peak24hGustMph={peak24hGustMph}
+            peak24hGustDirectionDeg={peak24hGustDirectionDeg}
+            peak24hGustTimestampMs={peak24hGustTimestampMs}
             peak24hWindMph={peak24hWindMph}
             adjustedGustDistribution24h={adjustedGustDistribution24h}
             adjustedWindDistribution24h={adjustedWindDistribution24h}
             adjustedPeak24hGustMph={adjustedPeak24hGustMph}
+            adjustedPeak24hGustDirectionDeg={adjustedPeak24hGustDirectionDeg}
+            adjustedPeak24hGustTimestampMs={adjustedPeak24hGustTimestampMs}
             adjustedPeak24hWindMph={adjustedPeak24hWindMph}
             sampleCount24h={sampleCount24h}
             unit={windUnit}
             thresholdMph={gustThresholdMph}
+            timezoneId={stationConnection.timezoneId}
           />
 
         </div>

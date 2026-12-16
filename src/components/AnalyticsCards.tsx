@@ -13,7 +13,12 @@ import {
   MAX_RAIN_GAUGE_MULTIPLIER,
   MIN_RAIN_GAUGE_MULTIPLIER,
 } from '../engine/calibration';
-import { convertWindFromMph, formatWindValue, windUnitLabel } from '../engine/units';
+import {
+  convertWindFromMph,
+  formatNwsPeakStamp,
+  formatWindValue,
+  windUnitLabel,
+} from '../engine/units';
 
 export const RecentGustHistoryBar: React.FC<{
   samples: WindSample[];
@@ -86,6 +91,7 @@ export const OpenTerrainWindCard: React.FC<{
   alertsEnabled: boolean;
   siteCalibration: SiteCalibrationConfig;
   isLiveData: boolean;
+  timezoneId?: string;
   onTrimChanged: (trim: number) => void;
 }> = ({
   liveTick,
@@ -95,6 +101,7 @@ export const OpenTerrainWindCard: React.FC<{
   alertsEnabled,
   siteCalibration,
   isLiveData,
+  timezoneId,
   onTrimChanged,
 }) => {
   const est = estimateOpenTerrainWind(
@@ -108,6 +115,8 @@ export const OpenTerrainWindCard: React.FC<{
 
   const estGustExceeded = alertsEnabled && isLiveData && est.estPeakGustMph >= thresholdMph;
   const uLabel = windUnitLabel(unit);
+  const peakStampDirDeg = liveTick.peakGustDirectionDeg ?? liveTick.directionDeg;
+  const peakStampTsMs = liveTick.peakGustTimestampMs ?? liveTick.lastUpdatedMs;
 
   return (
     <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5">
@@ -163,6 +172,11 @@ export const OpenTerrainWindCard: React.FC<{
               ? `${est.gustDeltaMph >= 0 ? '+' : ''}${convertWindFromMph(est.gustDeltaMph, unit).toFixed(1)} ${uLabel} vs raw`
               : 'Turbulence-damped'}
           </div>
+          {isLiveData && peakStampTsMs > 0 && (
+            <div className="text-[10.5px] font-mono-tabular text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+              {formatNwsPeakStamp(peakStampDirDeg, peakStampTsMs, timezoneId)}
+            </div>
+          )}
         </div>
       </div>
 
@@ -213,26 +227,36 @@ export const GustAnalyticsCard: React.FC<{
   gustDistribution24h: DistributionBin[];
   windDistribution24h: DistributionBin[];
   peak24hGustMph: number;
+  peak24hGustDirectionDeg?: number;
+  peak24hGustTimestampMs?: number | null;
   peak24hWindMph: number;
   adjustedGustDistribution24h: DistributionBin[];
   adjustedWindDistribution24h: DistributionBin[];
   adjustedPeak24hGustMph: number;
+  adjustedPeak24hGustDirectionDeg?: number;
+  adjustedPeak24hGustTimestampMs?: number | null;
   adjustedPeak24hWindMph: number;
   sampleCount24h: number;
   unit: WindUnit;
   thresholdMph: number;
+  timezoneId?: string;
 }> = ({
   gustDistribution24h,
   windDistribution24h,
   peak24hGustMph,
+  peak24hGustDirectionDeg = 0,
+  peak24hGustTimestampMs = null,
   peak24hWindMph,
   adjustedGustDistribution24h,
   adjustedWindDistribution24h,
   adjustedPeak24hGustMph,
+  adjustedPeak24hGustDirectionDeg = 0,
+  adjustedPeak24hGustTimestampMs = null,
   adjustedPeak24hWindMph,
   sampleCount24h,
   unit,
   thresholdMph,
+  timezoneId,
 }) => {
   const [show10m, setShow10m] = useState(false);
   const [metric, setMetric] = useState<'gust' | 'wind'>('gust');
@@ -246,6 +270,8 @@ export const GustAnalyticsCard: React.FC<{
     : windDistribution24h;
 
   const peakGust = show10m ? adjustedPeak24hGustMph : peak24hGustMph;
+  const peakGustDirDeg = show10m ? adjustedPeak24hGustDirectionDeg : peak24hGustDirectionDeg;
+  const peakGustTsMs = show10m ? adjustedPeak24hGustTimestampMs : peak24hGustTimestampMs;
   const peakWind = show10m ? adjustedPeak24hWindMph : peak24hWindMph;
   const maxPct = Math.max(20, ...bins.map((b) => b.pct));
   const uLabel = windUnitLabel(unit);
@@ -327,6 +353,11 @@ export const GustAnalyticsCard: React.FC<{
           <div className="text-lg font-mono-tabular font-bold text-amber-600 dark:text-amber-400 mt-0.5">
             {sampleCount24h > 0 ? `${formatWindValue(peakGust, unit)} ${uLabel}` : '--'}
           </div>
+          {sampleCount24h > 0 && peakGustTsMs != null && (
+            <div className="text-[10.5px] font-mono-tabular text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+              {formatNwsPeakStamp(peakGustDirDeg, peakGustTsMs, timezoneId)}
+            </div>
+          )}
         </div>
         <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] px-3 py-2.5">
           <div className="text-[11px] text-slate-500 dark:text-slate-400">

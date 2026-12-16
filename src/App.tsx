@@ -8,6 +8,7 @@ import {
   InAppAlert,
   LightningStrikeEvent,
   LiveWindTick,
+  RapidWindGustSpike,
   RollingWindWindow,
   StormInterval,
   StormObservation,
@@ -100,6 +101,7 @@ export default function App() {
   });
   const [recentSamples, setRecentSamples] = useState<WindSample[]>([]);
   const [observations24h, setObservations24h] = useState<StormObservation[]>([]);
+  const [rapidWindSpikes, setRapidWindSpikes] = useState<RapidWindGustSpike[]>([]);
   const [recentStrikes, setRecentStrikes] = useState<LightningStrikeEvent[]>([]);
   const [lastPrecipOnsetMs, setLastPrecipOnsetMs] = useState<number | null>(null);
   const [streamStatus, setStreamStatus] = useState<StreamStatus>({ kind: 'unconfigured' });
@@ -425,7 +427,16 @@ export default function App() {
     const shiftDeg = (deg: number) => (((deg + delta) % 360) + 360) % 360;
 
     setLiveTick((prev) =>
-      prev.lastUpdatedMs > 0 ? { ...prev, directionDeg: shiftDeg(prev.directionDeg) } : prev
+      prev.lastUpdatedMs > 0
+        ? {
+            ...prev,
+            directionDeg: shiftDeg(prev.directionDeg),
+            peakGustDirectionDeg:
+              prev.peakGustDirectionDeg != null
+                ? shiftDeg(prev.peakGustDirectionDeg)
+                : prev.peakGustDirectionDeg,
+          }
+        : prev
     );
     setTelemetry((prev) =>
       prev.isVerifiedLive ? { ...prev, windDirectionDeg: shiftDeg(prev.windDirectionDeg) } : prev
@@ -435,6 +446,9 @@ export default function App() {
     );
     setObservations24h((prev) =>
       prev.length > 0 ? prev.map((o) => ({ ...o, directionDeg: shiftDeg(o.directionDeg) })) : prev
+    );
+    setRapidWindSpikes((prev) =>
+      prev.length > 0 ? prev.map((s) => ({ ...s, directionDeg: shiftDeg(s.directionDeg) })) : prev
     );
   }, [preferences.siteCalibration.trueNorthOffsetDeg]);
 
@@ -609,6 +623,8 @@ export default function App() {
                     lullMph: latestObs.lullMph,
                     avg1mMph: latestObs.avgMph,
                     directionDeg: latestObs.directionDeg,
+                    peakGustDirectionDeg: latestObs.directionDeg,
+                    peakGustTimestampMs: latestObs.timestampMs,
                     beaufortDescription: beaufortDescriptionForMph(latestObs.avgMph),
                     lastUpdatedMs: latestObs.timestampMs,
                   }
@@ -642,6 +658,7 @@ export default function App() {
     let cancelled = false;
     setTelemetry(EMPTY_TELEMETRY);
     setObservations24h([]);
+    setRapidWindSpikes([]);
     setRecentSamples([]);
     setRecentStrikes([]);
     setHistoryChartPoints([]);
@@ -684,16 +701,41 @@ export default function App() {
           const speed = event.speedMph;
 
           setLiveTick((prev) => {
+            const isNewPeak = speed >= prev.gustMph || !prev.peakGustTimestampMs;
             const nextGust = Math.max(prev.gustMph, speed);
             return {
               ...prev,
               speedMph: speed,
               gustMph: nextGust,
               directionDeg: correctedDir,
+              peakGustDirectionDeg: isNewPeak ? correctedDir : prev.peakGustDirectionDeg,
+              peakGustTimestampMs: isNewPeak ? event.timestampMs : prev.peakGustTimestampMs,
               beaufortDescription: beaufortDescriptionForMph(speed),
               lastUpdatedMs: event.timestampMs,
             };
           });
+
+          if (speed >= 5) {
+            setRapidWindSpikes((prev) => {
+              const cutoff = Date.now() - 24 * 3600_000;
+              const pruned = prev.filter((s) => s.timestampMs >= cutoff);
+              const bucketId = Math.floor(event.timestampMs / 15_000);
+              const last = pruned[pruned.length - 1];
+              const spike: RapidWindGustSpike = {
+                timestampMs: event.timestampMs,
+                gustMph: speed,
+                avgMph: speed,
+                directionDeg: correctedDir,
+              };
+              if (last && Math.floor(last.timestampMs / 15_000) === bucketId) {
+                if (speed >= last.gustMph) {
+                  return [...pruned.slice(0, -1), spike];
+                }
+                return pruned;
+              }
+              return [...pruned.slice(-499), spike];
+            });
+          }
 
           setRecentSamples((prev) => {
             const next: WindSample = {
@@ -784,15 +826,27 @@ export default function App() {
             isVerifiedLive: true,
           }));
 
-          setLiveTick((prev) => ({
-            ...prev,
-            gustMph: event.windGustMph,
-            lullMph: event.windLullMph,
-            avg1mMph: event.windAvgMph,
-            directionDeg: correctedDir,
-            beaufortDescription: beaufortDescriptionForMph(prev.speedMph || event.windAvgMph),
-            lastUpdatedMs: event.timestampMs,
-          }));
+          setLiveTick((prev) => {
+            const keepRapidPeakStamp =
+              prev.peakGustTimestampMs != null &&
+              event.timestampMs - prev.peakGustTimestampMs <= 65_000 &&
+              prev.gustMph >= event.windGustMph - 0.25;
+            return {
+              ...prev,
+              gustMph: event.windGustMph,
+              lullMph: event.windLullMph,
+              avg1mMph: event.windAvgMph,
+              directionDeg: correctedDir,
+              peakGustDirectionDeg: keepRapidPeakStamp
+                ? prev.peakGustDirectionDeg ?? correctedDir
+                : correctedDir,
+              peakGustTimestampMs: keepRapidPeakStamp
+                ? prev.peakGustTimestampMs
+                : event.timestampMs,
+              beaufortDescription: beaufortDescriptionForMph(prev.speedMph || event.windAvgMph),
+              lastUpdatedMs: event.timestampMs,
+            };
+          });
 
           const newObs: StormObservation = {
             timestampMs: event.timestampMs,
@@ -973,6 +1027,7 @@ export default function App() {
     () =>
       buildStormSummary({
         allObservations24h: observations24h,
+        rapidWindSpikes,
         interval: stormInterval,
         siteCalibration: preferences.siteCalibration,
         openTerrainTrim: preferences.openTerrainTrim,
@@ -985,6 +1040,7 @@ export default function App() {
       }),
     [
       observations24h,
+      rapidWindSpikes,
       stormInterval,
       preferences.siteCalibration,
       preferences.openTerrainTrim,
@@ -1279,6 +1335,13 @@ export default function App() {
     const adjGusts: number[] = [];
     const adjWinds: number[] = [];
 
+    let peak24hGustMph = 0;
+    let peak24hGustDirectionDeg = 0;
+    let peak24hGustTimestampMs: number | null = null;
+    let adjustedPeak24hGustMph = 0;
+    let adjustedPeak24hGustDirectionDeg = 0;
+    let adjustedPeak24hGustTimestampMs: number | null = null;
+
     for (const o of observations24h) {
       const est = estimateOpenTerrainWind(
         o.avgMph,
@@ -1290,20 +1353,58 @@ export default function App() {
       );
       adjGusts.push(est.estPeakGustMph);
       adjWinds.push(est.estSustainedMph);
+
+      if (o.gustMph >= peak24hGustMph) {
+        peak24hGustMph = o.gustMph;
+        peak24hGustDirectionDeg = o.directionDeg;
+        peak24hGustTimestampMs = o.timestampMs;
+      }
+      if (est.estPeakGustMph >= adjustedPeak24hGustMph) {
+        adjustedPeak24hGustMph = est.estPeakGustMph;
+        adjustedPeak24hGustDirectionDeg = o.directionDeg;
+        adjustedPeak24hGustTimestampMs = o.timestampMs;
+      }
+    }
+
+    const cutoff24h = Date.now() - 24 * 3600_000;
+    for (const spike of rapidWindSpikes) {
+      if (spike.timestampMs < cutoff24h) continue;
+      const est = estimateOpenTerrainWind(
+        spike.avgMph,
+        spike.gustMph,
+        spike.directionDeg,
+        preferences.openTerrainTrim,
+        preferences.siteCalibration,
+        true
+      );
+      if (spike.gustMph >= peak24hGustMph) {
+        peak24hGustMph = spike.gustMph;
+        peak24hGustDirectionDeg = spike.directionDeg;
+        peak24hGustTimestampMs = spike.timestampMs;
+      }
+      if (est.estPeakGustMph >= adjustedPeak24hGustMph) {
+        adjustedPeak24hGustMph = est.estPeakGustMph;
+        adjustedPeak24hGustDirectionDeg = spike.directionDeg;
+        adjustedPeak24hGustTimestampMs = spike.timestampMs;
+      }
     }
 
     return {
       gustDistribution24h: computeWindDistribution(rawGusts),
       windDistribution24h: computeWindDistribution(rawWinds),
-      peak24hGustMph: rawGusts.length > 0 ? Math.max(...rawGusts) : 0,
+      peak24hGustMph,
+      peak24hGustDirectionDeg,
+      peak24hGustTimestampMs,
       peak24hWindMph: rawWinds.length > 0 ? Math.max(...rawWinds) : 0,
       adjustedGustDistribution24h: computeWindDistribution(adjGusts),
       adjustedWindDistribution24h: computeWindDistribution(adjWinds),
-      adjustedPeak24hGustMph: adjGusts.length > 0 ? Math.max(...adjGusts) : 0,
+      adjustedPeak24hGustMph,
+      adjustedPeak24hGustDirectionDeg,
+      adjustedPeak24hGustTimestampMs,
       adjustedPeak24hWindMph: adjWinds.length > 0 ? Math.max(...adjWinds) : 0,
       sampleCount24h: observations24h.length,
     };
-  }, [observations24h, preferences.openTerrainTrim, preferences.siteCalibration]);
+  }, [observations24h, rapidWindSpikes, preferences.openTerrainTrim, preferences.siteCalibration]);
 
   const handleToggleBrowserNotifications = async () => {
     if (preferences.browserNotificationsEnabled) {
@@ -1508,10 +1609,14 @@ export default function App() {
             gustDistribution24h={analytics24h.gustDistribution24h}
             windDistribution24h={analytics24h.windDistribution24h}
             peak24hGustMph={analytics24h.peak24hGustMph}
+            peak24hGustDirectionDeg={analytics24h.peak24hGustDirectionDeg}
+            peak24hGustTimestampMs={analytics24h.peak24hGustTimestampMs}
             peak24hWindMph={analytics24h.peak24hWindMph}
             adjustedGustDistribution24h={analytics24h.adjustedGustDistribution24h}
             adjustedWindDistribution24h={analytics24h.adjustedWindDistribution24h}
             adjustedPeak24hGustMph={analytics24h.adjustedPeak24hGustMph}
+            adjustedPeak24hGustDirectionDeg={analytics24h.adjustedPeak24hGustDirectionDeg}
+            adjustedPeak24hGustTimestampMs={analytics24h.adjustedPeak24hGustTimestampMs}
             adjustedPeak24hWindMph={analytics24h.adjustedPeak24hWindMph}
             sampleCount24h={analytics24h.sampleCount24h}
             onSelectCompass10mMode={(is10m) =>
@@ -1585,6 +1690,8 @@ export default function App() {
             telemetry={telemetry}
             liveTick={liveTick}
             stormSummary={stormSummary}
+            observations24h={observations24h}
+            rapidWindSpikes={rapidWindSpikes}
             isPressureFallWatchActive={isPressureFallWatchActive}
             alertHistory={alertHistory}
             onUpdatePreferences={updatePreferences}
@@ -1621,6 +1728,7 @@ export default function App() {
               setPreferences((prev) => clearStoredCredentials(prev));
               setTelemetry(EMPTY_TELEMETRY);
               setObservations24h([]);
+              setRapidWindSpikes([]);
               setRecentSamples([]);
               setHistoryChartPoints([]);
               setHistoryRawPoints([]);

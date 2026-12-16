@@ -18,6 +18,7 @@ import {
   LightningStrikeEvent,
   PrecipitationPhase,
   PrecipitationPhaseAnalysis,
+  RapidWindGustSpike,
   SiteCalibrationConfig,
   SkyCoverEstimate,
   SquallLineAnalysis,
@@ -2070,6 +2071,7 @@ export function buildStormSummary(params: {
   elevationMeters?: number | null;
   timezoneId?: string;
   recentStrikes: LightningStrikeEvent[];
+  rapidWindSpikes?: RapidWindGustSpike[];
   lastPrecipOnsetMs: number | null;
   nowMs?: number;
 }): StormTelemetrySummary {
@@ -2083,6 +2085,7 @@ export function buildStormSummary(params: {
     elevationMeters = siteCalibration.stationElevationMeters ?? null,
     timezoneId = '',
     recentStrikes,
+    rapidWindSpikes = [],
     lastPrecipOnsetMs,
     nowMs = Date.now(),
   } = params;
@@ -2096,6 +2099,10 @@ export function buildStormSummary(params: {
 
   let committedPeakGustMph = 0;
   let peakGustDirectionDeg = 0;
+  let peakGustTimestampMs: number | null = null;
+  let peak10mGustMph = 0;
+  let peak10mGustDirectionDeg = 0;
+  let peak10mGustTimestampMs: number | null = null;
   let sumAvg = 0;
   let rainAccumIn = 0;
   let calibratedRainAccumBaseIn = 0;
@@ -2103,9 +2110,29 @@ export function buildStormSummary(params: {
   let closestStrikeMi: number | null = null;
 
   const windPoints: HistoryPoint[] = filtered.map((o) => {
-    if (o.gustMph > committedPeakGustMph) {
+    if (
+      o.gustMph > committedPeakGustMph ||
+      (peakGustTimestampMs === null && o.gustMph >= committedPeakGustMph)
+    ) {
       committedPeakGustMph = o.gustMph;
       peakGustDirectionDeg = o.directionDeg;
+      peakGustTimestampMs = o.timestampMs;
+    }
+    const est10m = estimateOpenTerrainWind(
+      o.avgMph,
+      o.gustMph,
+      o.directionDeg,
+      openTerrainTrim,
+      siteCalibration,
+      true
+    );
+    if (
+      est10m.estPeakGustMph > peak10mGustMph ||
+      (peak10mGustTimestampMs === null && est10m.estPeakGustMph >= peak10mGustMph)
+    ) {
+      peak10mGustMph = est10m.estPeakGustMph;
+      peak10mGustDirectionDeg = o.directionDeg;
+      peak10mGustTimestampMs = o.timestampMs;
     }
     sumAvg += o.avgMph;
     rainAccumIn += o.rainIntervalIn;
@@ -2131,6 +2158,39 @@ export function buildStormSummary(params: {
       dewPointF: o.dewPointF,
     };
   });
+
+  // Incorporate live 3-second rapid_wind spikes in the selected window for second-level NWS peak accuracy
+  for (const spike of rapidWindSpikes) {
+    if (spike.timestampMs < cutoffMs) continue;
+    if (
+      spike.gustMph > committedPeakGustMph ||
+      (Math.abs(spike.gustMph - committedPeakGustMph) < 0.05 &&
+        peakGustTimestampMs != null &&
+        Math.abs(spike.timestampMs - peakGustTimestampMs) <= 65_000)
+    ) {
+      committedPeakGustMph = spike.gustMph;
+      peakGustDirectionDeg = spike.directionDeg;
+      peakGustTimestampMs = spike.timestampMs;
+    }
+    const est10mSpike = estimateOpenTerrainWind(
+      spike.avgMph,
+      spike.gustMph,
+      spike.directionDeg,
+      openTerrainTrim,
+      siteCalibration,
+      true
+    );
+    if (
+      est10mSpike.estPeakGustMph > peak10mGustMph ||
+      (Math.abs(est10mSpike.estPeakGustMph - peak10mGustMph) < 0.05 &&
+        peak10mGustTimestampMs != null &&
+        Math.abs(spike.timestampMs - peak10mGustTimestampMs) <= 65_000)
+    ) {
+      peak10mGustMph = est10mSpike.estPeakGustMph;
+      peak10mGustDirectionDeg = spike.directionDeg;
+      peak10mGustTimestampMs = spike.timestampMs;
+    }
+  }
 
   // Merge live WebSocket lightning strikes with historical REST obs_st lightning intervals
   const liveStrikesInWindow = recentStrikes.filter((s) => s.timestampMs >= cutoffMs);
@@ -2381,6 +2441,10 @@ export function buildStormSummary(params: {
     observations: filtered,
     committedPeakGustMph,
     peakGustDirectionDeg,
+    peakGustTimestampMs,
+    peak10mGustMph,
+    peak10mGustDirectionDeg,
+    peak10mGustTimestampMs,
     avgWindMph: filtered.length > 0 ? sumAvg / filtered.length : 0,
     liveRainRateInHr,
     rainAccumIn,

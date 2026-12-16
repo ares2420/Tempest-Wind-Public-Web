@@ -93,3 +93,33 @@ export function beaufortDescriptionForMph(mph: number): string {
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
+
+export function formatTimeHMS(timestampMs: number | null | undefined, timezoneId?: string): string {
+  if (timestampMs == null || !Number.isFinite(timestampMs) || timestampMs <= 0) return '--';
+  const opts: Intl.DateTimeFormatOptions = {
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+  };
+  if (timezoneId) {
+    try {
+      return new Intl.DateTimeFormat([], { ...opts, timeZone: timezoneId }).format(
+        new Date(timestampMs)
+      );
+    } catch {
+      // Fall back to local browser timezone
+    }
+  }
+  return new Date(timestampMs).toLocaleTimeString([], opts);
+}
+
+export function formatNwsPeakStamp(
+  directionDeg: number,
+  timestampMs: number | null | undefined,
+  timezoneId?: string
+): string {
+  if (timestampMs == null || !Number.isFinite(timestampMs) || timestampMs <= 0) {
+    return degreesToCardinal(directionDeg);
+  }
+  return `${degreesToCardinal(directionDeg)} @ ${formatTimeHMS(timestampMs, timezoneId)}`;
+}

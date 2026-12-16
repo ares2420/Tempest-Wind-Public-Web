@@ -37,7 +37,7 @@ import {
   clamp,
   convertWindFromMph,
   convertWindToMph,
-  degreesToCardinal,
+  formatNwsPeakStamp,
   formatWindValue,
   windUnitLabel,
 } from '../engine/units';
@@ -282,6 +282,16 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
     siteCalibration,
     true
   );
+  const stormPeak10mMph =
+    stormSummary.peak10mGustTimestampMs != null
+      ? stormSummary.peak10mGustMph
+      : estStormPeak.estPeakGustMph;
+  const stormPeak10mDirDeg =
+    stormSummary.peak10mGustTimestampMs != null
+      ? stormSummary.peak10mGustDirectionDeg
+      : stormSummary.peakGustDirectionDeg;
+  const stormPeak10mTsMs =
+    stormSummary.peak10mGustTimestampMs ?? stormSummary.peakGustTimestampMs;
 
   // Calibrated Rain (Gauge Est.) calculations
   const rawRateInHr = stormSummary.liveRainRateInHr;
@@ -753,8 +763,17 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
                 label={`Peak Gust (${stormSummary.interval})`}
                 value={
                   stormSummary.windPoints.length > 0
-                    ? `${formatWindValue(stormSummary.committedPeakGustMph, windUnit)} ${uLabel} ${degreesToCardinal(stormSummary.peakGustDirectionDeg)}`
+                    ? `${formatWindValue(stormSummary.committedPeakGustMph, windUnit)} ${uLabel}`
                     : '--'
+                }
+                sub={
+                  stormSummary.windPoints.length > 0
+                    ? formatNwsPeakStamp(
+                        stormSummary.peakGustDirectionDeg,
+                        stormSummary.peakGustTimestampMs,
+                        stationConnection.timezoneId
+                      )
+                    : undefined
                 }
                 accent="text-amber-600 dark:text-amber-400"
               />
@@ -762,8 +781,17 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
                 label="10m Est Peak"
                 value={
                   stormSummary.windPoints.length > 0
-                    ? `${formatWindValue(estStormPeak.estPeakGustMph, windUnit)} ${uLabel}`
+                    ? `${formatWindValue(stormPeak10mMph, windUnit)} ${uLabel}`
                     : '--'
+                }
+                sub={
+                  stormSummary.windPoints.length > 0
+                    ? formatNwsPeakStamp(
+                        stormPeak10mDirDeg,
+                        stormPeak10mTsMs,
+                        stationConnection.timezoneId
+                      )
+                    : undefined
                 }
                 accent="text-sky-600 dark:text-sky-400"
               />
@@ -1094,9 +1122,10 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
   );
 };
 
-const MiniMetric: React.FC<{ label: string; value: string; accent?: string }> = ({
+const MiniMetric: React.FC<{ label: string; value: string; sub?: string; accent?: string }> = ({
   label,
   value,
+  sub,
   accent,
 }) => (
   <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-2.5 sm:p-3 min-w-0">
@@ -1110,5 +1139,10 @@ const MiniMetric: React.FC<{ label: string; value: string; accent?: string }> = 
     >
       {value}
     </div>
+    {sub && (
+      <div className="text-[10.5px] leading-snug font-mono-tabular text-slate-500 dark:text-slate-400 mt-0.5 break-words">
+        {sub}
+      </div>
+    )}
   </div>
 );
