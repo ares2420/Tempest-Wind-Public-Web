@@ -247,6 +247,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         windDirectionDeg: activeWindDirDeg,
         pressureDelta3HrInHg: stormSummary.pressureDelta3HrInHg,
         pressureDelta1HrInHg: stormSummary.pressureDelta1HrInHg,
+        relativeHumidityPct: telemetry.relativeHumidityPct,
         skyCover,
         siteCalibration,
       }),

@@ -185,7 +185,7 @@ export const SiteCompassEditor: React.FC<SiteCompassEditorProps> = ({
             </h4>
           </div>
           <div className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
-            z₀={z0.toFixed(2)}m · Gust Damp {gustTurb.toFixed(2)}
+            z₀={z0 < 0.01 ? z0.toFixed(4) : z0.toFixed(2)}m · Gust Damp {gustTurb.toFixed(2)}
             {currentSec.gpsElevationDelta1KmM != null && (
               <>
                 {' '}
@@ -212,7 +212,7 @@ export const SiteCompassEditor: React.FC<SiteCompassEditorProps> = ({
           <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-2">
             Macro Terrain (1–3 km radius)
           </label>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
             {Object.values(MacroTerrainType).map((type) => {
               const active = currentSec.macroTerrain === type;
               return (

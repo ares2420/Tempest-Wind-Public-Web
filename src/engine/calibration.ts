@@ -47,6 +47,12 @@ export interface MacroTerrainMeta {
 }
 
 export const MACRO_TERRAIN_META: Record<MacroTerrainType, MacroTerrainMeta> = {
+  [MacroTerrainType.OPEN_WATER]: {
+    label: 'Open Water',
+    shortLabel: 'Open Water',
+    roughnessLengthM: 0.0002,
+    fallbackReliefSlope: 0.000,
+  },
   [MacroTerrainType.OPEN_PLAIN]: {
     label: 'Open Plain',
     shortLabel: 'Open Plain',
@@ -177,6 +183,7 @@ export function defaultSectorCalibration(): SectorSiteCalibration {
  */
 export const DynamicWindExposurePhysics = {
   STANDARD_REF_HEIGHT_M: 10.0,
+  OPEN_WATER_Z0_M: 0.0002,
   OPEN_TERRAIN_Z0_M: 0.03,
   BLENDING_HEIGHT_M: 60.0,
   MIN_SENSOR_AGL_M: 1.5,
@@ -191,9 +198,13 @@ export const DynamicWindExposurePhysics = {
     const localDeltaZ0 =
       LOCAL_OBSTRUCTION_META[sector.localObstruction].roughnessIncrementM *
       OBSTRUCTION_PROXIMITY_META[sector.proximity].fetchExposureWeight;
+    const minZ0 =
+      sector.macroTerrain === MacroTerrainType.OPEN_WATER
+        ? this.OPEN_WATER_Z0_M
+        : this.OPEN_TERRAIN_Z0_M;
     return clamp(
       MACRO_TERRAIN_META[sector.macroTerrain].roughnessLengthM + localDeltaZ0,
-      this.OPEN_TERRAIN_Z0_M,
+      minZ0,
       0.85
     );
   },
@@ -207,7 +218,7 @@ export const DynamicWindExposurePhysics = {
   },
 
   computeProfileTransferFactor(sensorAglMeters: number | null | undefined, roughnessLengthM: number): number {
-    const z0 = clamp(roughnessLengthM, this.OPEN_TERRAIN_Z0_M, 0.85);
+    const z0 = clamp(roughnessLengthM, this.OPEN_WATER_Z0_M, 0.85);
     const zEff = this.effectiveMeasurementHeightM(sensorAglMeters, z0);
     return clamp(
       this.openLogRatio * (Math.log(this.BLENDING_HEIGHT_M / z0) / Math.log(zEff / z0)),
@@ -282,6 +293,7 @@ export const DynamicWindExposurePhysics = {
   computeTopographicReliefFactor(sector: SectorSiteCalibration): number {
     const meta = MACRO_TERRAIN_META[sector.macroTerrain];
     switch (sector.macroTerrain) {
+      case MacroTerrainType.OPEN_WATER:
       case MacroTerrainType.OPEN_PLAIN:
         return 1.00;
       case MacroTerrainType.ROLLING_HILLS: {
@@ -314,7 +326,10 @@ export const DynamicWindExposurePhysics = {
     const siteTurbulenceIntensity = 1.0 / Math.log(zEff / z0);
     const excessTurbulence = Math.max(0, siteTurbulenceIntensity - this.openTurbulenceIntensity);
     const upwindSlope =
-      sector.macroTerrain === MacroTerrainType.OPEN_PLAIN ? 0.0 : this.effectiveUpwindSlope(sector);
+      sector.macroTerrain === MacroTerrainType.OPEN_PLAIN ||
+      sector.macroTerrain === MacroTerrainType.OPEN_WATER
+        ? 0.0
+        : this.effectiveUpwindSlope(sector);
     return clamp(
       0.58 + 0.85 * excessTurbulence + 0.65 * upwindSlope,
       this.MIN_GUST_TURBULENCE_FACTOR,
@@ -418,6 +433,32 @@ export function getValleyHollowSectors(config: SiteCalibrationConfig): CompassSe
   );
 }
 
+/**
+ * Returns compass sectors with Open-Water fetch from either manual 8-direction site compass
+ * selection (MacroTerrainType.OPEN_WATER) or OpenStreetMap water-body detection within
+ * maxDistanceKm (2 km for Sea/Lake Breeze Front, 5 km for Lake-Effect Snow Band Risk).
+ */
+export function getOpenWaterSectors(
+  config: SiteCalibrationConfig,
+  maxDistanceKm: 2 | 5 = 5
+): CompassSector8[] {
+  const found = new Set<CompassSector8>();
+  for (const s of COMPASS_SECTORS_8) {
+    if (getSectorCalibration(config, s).macroTerrain === MacroTerrainType.OPEN_WATER) {
+      found.add(s);
+    }
+  }
+  for (const s of config.detectedWaterSectors2Km ?? []) {
+    found.add(s);
+  }
+  if (maxDistanceKm >= 5) {
+    for (const s of config.detectedWaterSectors5Km ?? []) {
+      found.add(s);
+    }
+  }
+  return COMPASS_SECTORS_8.filter((s) => found.has(s));
+}
+
 export function isColdPoolDrainageDirection(
   config: SiteCalibrationConfig,
   trueDirectionDeg: number
@@ -479,6 +520,7 @@ export function resolveExposureSector(
   if (secCal.localObstruction === LocalObstructionType.DENSE_TREE_LINE) return ExposureSector.WOODED_LOT;
   if (secCal.localObstruction !== LocalObstructionType.NONE_OPEN) return ExposureSector.SUBURBAN;
   if (secCal.macroTerrain === MacroTerrainType.MOUNTAIN_RIDGE) return ExposureSector.WOODED_LOT;
+  if (secCal.macroTerrain === MacroTerrainType.OPEN_WATER) return ExposureSector.OPEN_FIELD;
   if (secCal.macroTerrain !== MacroTerrainType.OPEN_PLAIN) return ExposureSector.SUBURBAN;
   return ExposureSector.OPEN_FIELD;
 }

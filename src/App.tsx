@@ -40,6 +40,7 @@ import {
   evaluateValleyColdPoolStage,
   formatPrecipTypeBannerLabel,
   isFrontalPassageRegime,
+  isValidBarometerInHg,
 } from './engine/meteorology';
 import {
   ALERT_DEDUP_COOLDOWN_MS,
@@ -507,6 +508,7 @@ export default function App() {
             longitudeDeg: p.stationConnection.longitudeDeg,
             elevationMeters: resolvedElev,
             timezoneId: p.stationConnection.timezoneId,
+            severeConvectiveRiskEnabled: p.severeConvectiveRiskEnabled,
             lookbackHours: 12,
           });
           const clearedAt = alertLogClearedAtMsRef.current;
@@ -585,7 +587,7 @@ export default function App() {
             // Compute 3-hour barometric trend strictly from raw obs_st[6]
             const threeHrCutoff = latestObs.timestampMs - 3 * 3600_000;
             const ref3h = obs24.find(
-              (o) => o.timestampMs >= threeHrCutoff - 15 * 60_000 && o.pressureInHg > 15
+              (o) => o.timestampMs >= threeHrCutoff - 15 * 60_000 && isValidBarometerInHg(o.pressureInHg)
             );
             const pDelta = ref3h ? latestObs.pressureInHg - ref3h.pressureInHg : 0;
             const pressureTrend = pDelta <= -0.04 ? 'falling' : pDelta >= 0.04 ? 'rising' : 'steady';
@@ -816,7 +818,7 @@ export default function App() {
             stationPressureMb: event.stationPressureMb,
             wetBulbTempF,
             deltaTF,
-            pressureInHg: event.isSeaLevelPressureCalibrated && event.pressureInHg > 20
+            pressureInHg: event.isSeaLevelPressureCalibrated && isValidBarometerInHg(event.pressureInHg)
               ? event.pressureInHg
               : prev.pressureInHg,
             uvIndex: event.uvIndex,
@@ -1038,6 +1040,7 @@ export default function App() {
         timezoneId: preferences.stationConnection.timezoneId,
         recentStrikes,
         lastPrecipOnsetMs,
+        severeConvectiveRiskEnabled: preferences.severeConvectiveRiskEnabled,
       }),
     [
       observations24h,
@@ -1051,6 +1054,7 @@ export default function App() {
       elevationMeters,
       recentStrikes,
       lastPrecipOnsetMs,
+      preferences.severeConvectiveRiskEnabled,
     ]
   );
 
@@ -1150,6 +1154,7 @@ export default function App() {
           liveTick.lastUpdatedMs > 0 ? liveTick.directionDeg : telemetry.windDirectionDeg,
         pressureDelta3HrInHg: stormSummary.pressureDelta3HrInHg,
         pressureDelta1HrInHg: stormSummary.pressureDelta1HrInHg,
+        relativeHumidityPct: telemetry.relativeHumidityPct,
         skyCover: pinnedSkyCover,
         siteCalibration: preferences.siteCalibration,
       }),
@@ -1191,6 +1196,24 @@ export default function App() {
     const SIXTY_MIN_MS = ALERT_DEDUP_COOLDOWN_MS;
     const pDelta3hStr = `${stormSummary.pressureDelta3HrInHg >= 0 ? '+' : ''}${stormSummary.pressureDelta3HrInHg.toFixed(2)}`;
 
+    if (preferences.severeConvectiveRiskEnabled && stormSummary.severeConvective.active) {
+      pushAlert(
+        'severe_convective_rotation',
+        'warning',
+        '⚠️ Elevated Tornadic Activity Risk — Check NWS',
+        stormSummary.severeConvective.summary,
+        SIXTY_MIN_MS
+      );
+    }
+    if (stormSummary.tropicalStormWatch.active) {
+      pushAlert(
+        'tropical_rapid_deepening_watch',
+        stormSummary.tropicalStormWatch.severity === 'hurricane_gale' ? 'warning' : 'watch',
+        'Tropical / Rapid-Deepening Watch',
+        stormSummary.tropicalStormWatch.summary,
+        SIXTY_MIN_MS
+      );
+    }
     if (stormSummary.squallLine.active) {
       pushAlert(
         'squall_line_gust_front',
@@ -1295,6 +1318,33 @@ export default function App() {
         SIXTY_MIN_MS
       );
     }
+    if (stormSummary.seaLakeBreeze.active) {
+      pushAlert(
+        'sea_lake_breeze_front',
+        'watch',
+        'Sea / Lake Breeze Front',
+        stormSummary.seaLakeBreeze.summary,
+        SIXTY_MIN_MS
+      );
+    }
+    if (pinnedPhaseAnalysis.lakeEffectSnowRisk || stormSummary.lakeEffectSnow.active) {
+      pushAlert(
+        'lake_effect_snow_band',
+        'watch',
+        '❄️ Lake-Effect Snow Band Risk',
+        pinnedPhaseAnalysis.lakeEffectSnowSummary ?? stormSummary.lakeEffectSnow.summary,
+        SIXTY_MIN_MS
+      );
+    }
+    if (stormSummary.downslopeWarming.active) {
+      pushAlert(
+        'downslope_warming_foehn',
+        'watch',
+        'Downslope Warming (Foehn / Chinook)',
+        stormSummary.downslopeWarming.summary,
+        SIXTY_MIN_MS
+      );
+    }
     if (!stormSummary.isActiveHapticRain && pinnedPhaseAnalysis.isActiveFog) {
       pushAlert(
         'active_fog_advisory',
@@ -1309,6 +1359,11 @@ export default function App() {
     telemetry.isVerifiedLive,
     telemetry.pressureInHg,
     observations24h.length,
+    stormSummary.severeConvective,
+    stormSummary.tropicalStormWatch,
+    stormSummary.seaLakeBreeze,
+    stormSummary.lakeEffectSnow,
+    stormSummary.downslopeWarming,
     stormSummary.squallLine,
     stormSummary.gustyConditions,
     stormSummary.approachingSystem,
@@ -1329,8 +1384,16 @@ export default function App() {
     preferences.siteCalibration,
     preferences.gustThresholdMph,
     preferences.windUnit,
+    preferences.severeConvectiveRiskEnabled,
     pushAlert,
   ]);
+
+  // Immediately clear any dismissible tornadic risk card if user switches the toggle OFF
+  useEffect(() => {
+    if (!preferences.severeConvectiveRiskEnabled) {
+      setAlerts((prev) => prev.filter((a) => a.eventKey !== 'severe_convective_rotation'));
+    }
+  }, [preferences.severeConvectiveRiskEnabled]);
 
   const dashboardRollingRosePoints = useMemo(() => {
     const hours = dashboardRoseWindow === RollingWindWindow.ONE_HOUR ? 1 : 3;
@@ -1345,7 +1408,7 @@ export default function App() {
         directionDeg: o.directionDeg,
         rawRainIn: o.rainIntervalIn,
         calibratedRainBaseIn: calibrateRainIncrementBase(o.rainIntervalIn, o.rainRateInHr),
-        pressureInHg: o.pressureInHg > 20 ? o.pressureInHg : null,
+        pressureInHg: isValidBarometerInHg(o.pressureInHg) ? o.pressureInHg : null,
         dewPointF: o.dewPointF,
       }));
   }, [observations24h, dashboardRoseWindow]);

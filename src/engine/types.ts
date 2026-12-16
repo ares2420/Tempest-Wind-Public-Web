@@ -57,6 +57,7 @@ export const SECTOR_CENTER_DEG: Record<CompassSector8, number> = {
 };
 
 export enum MacroTerrainType {
+  OPEN_WATER = 'OPEN_WATER',
   OPEN_PLAIN = 'OPEN_PLAIN',
   ROLLING_HILLS = 'ROLLING_HILLS',
   MOUNTAIN_RIDGE = 'MOUNTAIN_RIDGE',
@@ -223,6 +224,57 @@ export interface GustyConditionsAnalysis {
   summary: string;
 }
 
+export interface SeaLakeBreezeAnalysis {
+  active: boolean;
+  waterSector: CompassSector8 | null;
+  windShift60mDeg: number;
+  tempDelta60mF: number;
+  humidityDelta60mPct: number;
+  summary: string;
+}
+
+export interface LakeEffectSnowAnalysis {
+  active: boolean;
+  waterSectors: CompassSector8[];
+  airTempF: number;
+  wetBulbTempF: number;
+  est10mWindMph: number;
+  cloudBaseFt: number | null;
+  relativeHumidityPct: number;
+  isActivePrecip: boolean;
+  summary: string;
+}
+
+export interface SevereConvectiveAnalysis {
+  active: boolean;
+  pressureDelta15mInHg: number;
+  windShift15mDeg: number;
+  rawPeakGustMph: number;
+  est10mPeakGustMph: number;
+  closestStrikeMi: number | null;
+  summary: string;
+}
+
+export interface TropicalStormWatchAnalysis {
+  active: boolean;
+  severity: 'none' | 'tropical_storm' | 'hurricane_gale';
+  pressureDelta1HrInHg: number;
+  pressureDelta3HrInHg: number;
+  est10mPeakGustMph: number;
+  label: string;
+  summary: string;
+}
+
+export interface DownslopeWarmingAnalysis {
+  active: boolean;
+  maxReliefFt: number;
+  est10mWindMph: number;
+  tempDelta1HrF: number;
+  humidityDelta1HrPct: number;
+  label: string;
+  summary: string;
+}
+
 export enum WindRoseMetric {
   SUSTAINED = 'SUSTAINED',
   GUST = 'GUST',
@@ -260,6 +312,9 @@ export interface SiteCalibrationConfig {
   gpsLastScanSummary?: string | null;
   gpsMapScanIncluded?: boolean;
   gpsAdjustedSectorCount?: number;
+  detectedWaterSectors2Km?: CompassSector8[];
+  detectedWaterSectors5Km?: CompassSector8[];
+  closestWaterDistanceMeters?: number | null;
   hasManualEdits: boolean;
   rainGaugeMultiplier: number;
   valleyColdPool: ValleyColdPoolConfig;
@@ -289,6 +344,7 @@ export interface TempestPreferences {
   rainCalibrationTrim: number;
   alertsEnabled: boolean;
   browserNotificationsEnabled: boolean;
+  severeConvectiveRiskEnabled: boolean;
   gustThresholdMph: number;
   lightningAlertDistanceMi: number;
   compassArrowColor: string;
@@ -478,6 +534,11 @@ export interface StormTelemetrySummary {
   stormLifecycle: StormSystemLifecycleAnalysis;
   squallLine: SquallLineAnalysis;
   gustyConditions: GustyConditionsAnalysis;
+  seaLakeBreeze: SeaLakeBreezeAnalysis;
+  lakeEffectSnow: LakeEffectSnowAnalysis;
+  severeConvective: SevereConvectiveAnalysis;
+  tropicalStormWatch: TropicalStormWatchAnalysis;
+  downslopeWarming: DownslopeWarmingAnalysis;
   hasConfirmedLightning: boolean;
   lightningStrikeCount: number;
   closestStrikeMi: number | null;
@@ -525,6 +586,8 @@ export interface PrecipitationPhaseAnalysis {
   cloudBaseStatus: string;
   cloudBaseFt: number | null;
   surfaceHazard: SurfaceHazardRisk;
+  lakeEffectSnowRisk?: boolean;
+  lakeEffectSnowSummary?: string | null;
   rationale: string;
   transitionForecast: string;
 }
@@ -562,6 +625,9 @@ export const DEFAULT_SITE_CALIBRATION: SiteCalibrationConfig = {
   gpsLastScanSummary: null,
   gpsMapScanIncluded: false,
   gpsAdjustedSectorCount: 0,
+  detectedWaterSectors2Km: [],
+  detectedWaterSectors5Km: [],
+  closestWaterDistanceMeters: null,
   hasManualEdits: false,
   rainGaugeMultiplier: 1.0,
   valleyColdPool: { ...DEFAULT_VALLEY_COLD_POOL_CONFIG },
@@ -592,6 +658,7 @@ export const DEFAULT_PREFERENCES: TempestPreferences = {
   rainCalibrationTrim: 1.0,
   alertsEnabled: true,
   browserNotificationsEnabled: false,
+  severeConvectiveRiskEnabled: true,
   gustThresholdMph: 15.0,
   lightningAlertDistanceMi: 15.0,
   compassArrowColor: '#38BDF8',
@@ -679,6 +746,57 @@ export const EMPTY_GUSTY_CONDITIONS: GustyConditionsAnalysis = {
   summary: 'Steady boundary-layer flow.',
 };
 
+export const EMPTY_SEA_LAKE_BREEZE: SeaLakeBreezeAnalysis = {
+  active: false,
+  waterSector: null,
+  windShift60mDeg: 0,
+  tempDelta60mF: 0,
+  humidityDelta60mPct: 0,
+  summary: 'No onshore sea or lake breeze front detected.',
+};
+
+export const EMPTY_LAKE_EFFECT_SNOW: LakeEffectSnowAnalysis = {
+  active: false,
+  waterSectors: [],
+  airTempF: 65,
+  wetBulbTempF: 56,
+  est10mWindMph: 0,
+  cloudBaseFt: null,
+  relativeHumidityPct: 50,
+  isActivePrecip: false,
+  summary: 'No lake-effect snow band signature.',
+};
+
+export const EMPTY_SEVERE_CONVECTIVE: SevereConvectiveAnalysis = {
+  active: false,
+  pressureDelta15mInHg: 0,
+  windShift15mDeg: 0,
+  rawPeakGustMph: 0,
+  est10mPeakGustMph: 0,
+  closestStrikeMi: null,
+  summary: 'No severe convective or tornadic surface signature.',
+};
+
+export const EMPTY_TROPICAL_STORM_WATCH: TropicalStormWatchAnalysis = {
+  active: false,
+  severity: 'none',
+  pressureDelta1HrInHg: 0,
+  pressureDelta3HrInHg: 0,
+  est10mPeakGustMph: 0,
+  label: 'Clear',
+  summary: 'No tropical or rapid-deepening pressure crash detected.',
+};
+
+export const EMPTY_DOWNSLOPE_WARMING: DownslopeWarmingAnalysis = {
+  active: false,
+  maxReliefFt: 0,
+  est10mWindMph: 0,
+  tempDelta1HrF: 0,
+  humidityDelta1HrPct: 0,
+  label: 'Inactive',
+  summary: 'No downslope Foehn / Chinook compression warming signature.',
+};
+
 export const EMPTY_WMO_PRESSURE_TENDENCY: WmoPressureTendency = {
   code: 4,
   label: 'WMO 4 · Steady',
@@ -735,6 +853,11 @@ export const EMPTY_STORM_SUMMARY: StormTelemetrySummary = {
   stormLifecycle: EMPTY_STORM_LIFECYCLE,
   squallLine: EMPTY_SQUALL_LINE,
   gustyConditions: EMPTY_GUSTY_CONDITIONS,
+  seaLakeBreeze: EMPTY_SEA_LAKE_BREEZE,
+  lakeEffectSnow: EMPTY_LAKE_EFFECT_SNOW,
+  severeConvective: EMPTY_SEVERE_CONVECTIVE,
+  tropicalStormWatch: EMPTY_TROPICAL_STORM_WATCH,
+  downslopeWarming: EMPTY_DOWNSLOPE_WARMING,
   hasConfirmedLightning: false,
   lightningStrikeCount: 0,
   closestStrikeMi: null,

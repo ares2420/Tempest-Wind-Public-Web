@@ -166,6 +166,10 @@ export function loadPreferences(): TempestPreferences {
       ...DEFAULT_PREFERENCES,
       ...parsed,
       rainCalibrationTrim: parsedTrim,
+      severeConvectiveRiskEnabled:
+        typeof parsed?.severeConvectiveRiskEnabled === 'boolean'
+          ? parsed.severeConvectiveRiskEnabled
+          : DEFAULT_PREFERENCES.severeConvectiveRiskEnabled,
       stationConnection: {
         ...BLANK_STATION_CONNECTION,
         ...(parsed?.stationConnection ?? {}),

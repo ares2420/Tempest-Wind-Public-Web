@@ -28,7 +28,7 @@ import {
   WindTelemetry,
   WindUnit,
 } from '../engine/types';
-import { estimateOpenTerrainWind } from '../engine/calibration';
+import { estimateOpenTerrainWind, getOpenWaterSectors } from '../engine/calibration';
 import {
   classifyPrecipitationPhase,
   estimateSkyCover,
@@ -102,6 +102,8 @@ function resolveAlertCategory(item: InAppAlert): Exclude<AlertFilterCategory, 'a
     key.includes('shear') ||
     title.includes('gust') ||
     title.includes('wind') ||
+    key.includes('severe_convective') ||
+    title.includes('tornadic') ||
     title.includes('squall') ||
     title.includes('shear')
   ) {
@@ -161,6 +163,7 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
     windUnit,
     alertsEnabled,
     browserNotificationsEnabled,
+    severeConvectiveRiskEnabled,
     gustThresholdMph,
     lightningAlertDistanceMi,
     openTerrainTrim,
@@ -249,6 +252,7 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
         windDirectionDeg: telemetry.windDirectionDeg,
         pressureDelta3HrInHg: stormSummary.pressureDelta3HrInHg,
         pressureDelta1HrInHg: stormSummary.pressureDelta1HrInHg,
+        relativeHumidityPct: telemetry.relativeHumidityPct,
         skyCover,
         siteCalibration,
       }),
@@ -641,6 +645,72 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
         </div>
       </div>
 
+      {/* Severe Convective & Tornadic Risk Toggle Row (Directly Below Master Alert Delivery Row) */}
+      <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5 flex items-center justify-between gap-4">
+        <div className="flex items-start gap-3 min-w-0">
+          <AlertTriangle
+            className={`w-5 h-5 mt-0.5 shrink-0 ${
+              stormSummary.severeConvective.active
+                ? 'text-rose-500'
+                : severeConvectiveRiskEnabled
+                ? 'text-amber-500'
+                : 'text-slate-400'
+            }`}
+          />
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Severe Convective &amp; Tornadic Risk
+              </h2>
+              {stormSummary.severeConvective.active && severeConvectiveRiskEnabled && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border bg-rose-500/15 text-rose-700 dark:text-rose-200 border-rose-500/45 whitespace-nowrap">
+                  ⚠️ Elevated Tornadic Activity Risk — Check NWS
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Surface mesocyclone/inflow signature check (advises checking NWS Doppler radar)
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={severeConvectiveRiskEnabled}
+          aria-label="Toggle Severe Convective and Tornadic Risk detection"
+          onClick={() =>
+            onUpdatePreferences((prev) => ({
+              ...prev,
+              severeConvectiveRiskEnabled: !prev.severeConvectiveRiskEnabled,
+            }))
+          }
+          className={`inline-flex items-center gap-2 pl-2.5 pr-1.5 py-1 rounded-full border text-xs font-mono font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            stormSummary.severeConvective.active && severeConvectiveRiskEnabled
+              ? 'bg-rose-500/15 border-rose-500/45 text-rose-700 dark:text-rose-300'
+              : severeConvectiveRiskEnabled
+              ? 'bg-emerald-500/12 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+              : 'bg-[#EEF2F7] dark:bg-[#1A2234] border-[#DCE3EE] dark:border-[#1E293B] text-slate-500 dark:text-slate-400'
+          }`}
+        >
+          <span>{severeConvectiveRiskEnabled ? 'ON' : 'OFF'}</span>
+          <span
+            className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+              stormSummary.severeConvective.active && severeConvectiveRiskEnabled
+                ? 'bg-rose-500'
+                : severeConvectiveRiskEnabled
+                ? 'bg-emerald-500'
+                : 'bg-slate-300 dark:bg-slate-700'
+            }`}
+          >
+            <span
+              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                severeConvectiveRiskEnabled ? 'translate-x-4.5' : 'translate-x-0.5'
+              }`}
+            />
+          </span>
+        </button>
+      </div>
+
       {/* Active Threshold Monitors & Sliders */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* High Wind Gust Alert Card */}
@@ -910,6 +980,26 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
 
           {/* Secondary Automatic Watches */}
           <div className="space-y-2">
+            {stormSummary.severeConvective.active && (
+              <WatchRow
+                icon={<ShieldAlert className="w-3.5 h-3.5 text-rose-500" />}
+                label="⚠️ Elevated Tornadic Activity Risk — Check NWS"
+                value="Check NWS Radar Now"
+                active
+              />
+            )}
+            {stormSummary.tropicalStormWatch.active && (
+              <WatchRow
+                icon={<AlertTriangle className="w-3.5 h-3.5 text-rose-500" />}
+                label="Tropical / Rapid-Deepening Watch"
+                value={
+                  stormSummary.tropicalStormWatch.severity === 'hurricane_gale'
+                    ? 'Hurricane / Gale Force'
+                    : 'Tropical Storm Force'
+                }
+                active
+              />
+            )}
             <WatchRow
               icon={<Gauge className="w-3.5 h-3.5 text-indigo-500" />}
               label="System & Pressure Watch (3h ≤ −0.03 & 1h ≤ −0.01 inHg)"
@@ -944,6 +1034,10 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
                   ? 'Squall Line / Gust Front'
                   : stormSummary.gustyConditions.lowLevelShearWatchActive
                   ? 'Low-Level Shear Watch'
+                  : stormSummary.downslopeWarming.active
+                  ? 'Downslope Warming (Foehn / Chinook)'
+                  : stormSummary.seaLakeBreeze.active
+                  ? 'Sea / Lake Breeze Front'
                   : isFrontalPassageRegime(stormSummary.frontalBoundary.regime)
                   ? stormSummary.frontalBoundary.label
                   : stormSummary.gustyConditions.active
@@ -953,6 +1047,8 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
               active={
                 stormSummary.squallLine.active ||
                 stormSummary.gustyConditions.lowLevelShearWatchActive ||
+                stormSummary.downslopeWarming.active ||
+                stormSummary.seaLakeBreeze.active ||
                 stormSummary.gustyConditions.active ||
                 isFrontalPassageRegime(stormSummary.frontalBoundary.regime)
               }
@@ -985,6 +1081,36 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
               }
               active={phaseAnalysis.surfaceHazard !== SurfaceHazardRisk.NONE || phaseAnalysis.isActiveFog}
             />
+            {getOpenWaterSectors(siteCalibration, 5).length > 0 && (
+              <WatchRow
+                icon={<Wind className="w-3.5 h-3.5 text-cyan-500" />}
+                label="Waterfront (Sea/Lake Breeze & Lake-Effect)"
+                value={
+                  phaseAnalysis.lakeEffectSnowRisk || stormSummary.lakeEffectSnow.active
+                    ? '❄️ Lake-Effect Snow Band Risk'
+                    : stormSummary.seaLakeBreeze.active
+                    ? 'Sea / Lake Breeze Front'
+                    : 'Armed'
+                }
+                active={
+                  Boolean(phaseAnalysis.lakeEffectSnowRisk) ||
+                  stormSummary.lakeEffectSnow.active ||
+                  stormSummary.seaLakeBreeze.active
+                }
+              />
+            )}
+            {(siteCalibration.detectedMaxRidgeReliefMeters ?? 0) >= 228.6 && (
+              <WatchRow
+                icon={<Wind className="w-3.5 h-3.5 text-amber-500" />}
+                label="Mountain Downslope (Foehn / Chinook)"
+                value={
+                  stormSummary.downslopeWarming.active
+                    ? 'Downslope Warming Active'
+                    : 'Armed'
+                }
+                active={stormSummary.downslopeWarming.active}
+              />
+            )}
           </div>
         </div>
       </div>

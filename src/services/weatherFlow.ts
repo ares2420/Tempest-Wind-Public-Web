@@ -14,6 +14,7 @@ import {
   calculateDeltaTF,
   calculateDewPointF,
   calculateWetBulbTempF,
+  isValidBarometerInHg,
 } from '../engine/meteorology';
 import {
   celsiusToFahrenheit,
@@ -292,7 +293,7 @@ export function stormObservationsToHistoryResult(
     rawRainIn: o.rainIntervalIn,
     localDayRainIn: o.localDayRainIn ?? null,
     calibratedRainBaseIn: calibrateRainIncrementBase(o.rainIntervalIn, o.rainRateInHr),
-    pressureInHg: o.pressureInHg > 15 ? o.pressureInHg : null,
+    pressureInHg: isValidBarometerInHg(o.pressureInHg) ? o.pressureInHg : null,
     dewPointF: o.dewPointF,
     airTempF: o.airTempF,
     relativeHumidityPct: o.relativeHumidityPct,

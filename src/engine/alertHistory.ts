@@ -17,11 +17,16 @@ import {
   classifyPrecipitationPhase,
   estimateSkyCover,
   evaluateApproachingSystem,
+  evaluateDownslopeWarming,
   evaluateGustyConditions,
+  evaluateSeaLakeBreeze,
+  evaluateSevereConvectiveSignature,
   evaluateSquallLine,
   evaluateStormSystemLifecycle,
+  evaluateTropicalRapidDeepeningWatch,
   evaluateValleyColdPoolStage,
   isFrontalPassageRegime,
+  isValidBarometerInHg,
 } from './meteorology';
 import { degreesToCardinal, formatWindValue, windUnitLabel } from './units';
 import { sanitizeAlertMessage } from '../services/storage';
@@ -71,6 +76,7 @@ export interface BackfillAlertScanParams {
   longitudeDeg: number | null;
   elevationMeters: number | null;
   timezoneId: string;
+  severeConvectiveRiskEnabled?: boolean;
   lookbackHours?: number;
 }
 
@@ -101,6 +107,7 @@ export function scanHistoricalAlertsFromObservations(
     longitudeDeg,
     elevationMeters,
     timezoneId,
+    severeConvectiveRiskEnabled = true,
     lookbackHours = 12,
   } = params;
 
@@ -200,11 +207,11 @@ export function scanHistoricalAlertsFromObservations(
     const ref3h = sorted[idx3h];
 
     const pDelta1h =
-      obs.pressureInHg > 20 && ref1h && ref1h.pressureInHg > 20
+      isValidBarometerInHg(obs.pressureInHg) && ref1h && isValidBarometerInHg(ref1h.pressureInHg)
         ? obs.pressureInHg - ref1h.pressureInHg
         : 0;
     const pDelta3h =
-      obs.pressureInHg > 20 && ref3h && ref3h.pressureInHg > 20
+      isValidBarometerInHg(obs.pressureInHg) && ref3h && isValidBarometerInHg(ref3h.pressureInHg)
         ? obs.pressureInHg - ref3h.pressureInHg
         : 0;
     const pDelta3hStr = `${pDelta3h >= 0 ? '+' : ''}${pDelta3h.toFixed(2)}`;
@@ -319,9 +326,20 @@ export function scanHistoricalAlertsFromObservations(
         windDirectionDeg: obs.directionDeg,
         pressureDelta3HrInHg: pDelta3h,
         pressureDelta1HrInHg: pDelta1h,
+        relativeHumidityPct: rhPct,
         skyCover: sky,
         siteCalibration,
       });
+
+      if (phase.lakeEffectSnowRisk && phase.lakeEffectSnowSummary) {
+        emitEvent(
+          'lake_effect_snow_band',
+          'watch',
+          '❄️ Lake-Effect Snow Band Risk',
+          phase.lakeEffectSnowSummary,
+          ts
+        );
+      }
 
       // 4. Heavy Rain Watch & 5. Active Precipitation
       if (isHeavyRain) {
@@ -472,6 +490,77 @@ export function scanHistoricalAlertsFromObservations(
             'watch',
             frontal.label,
             frontal.summary,
+            ts
+          );
+        }
+
+        // Severe Convective & Tornadic Risk (toggle-gated), Tropical / Rapid-Deepening Watch, Sea/Lake Breeze, Downslope Warming
+        const closestStrike15m =
+          obs.lightningCount > 0 && obs.lightningAvgDistanceMi != null && obs.lightningAvgDistanceMi > 0
+            ? obs.lightningAvgDistanceMi
+            : null;
+        const severeConv = evaluateSevereConvectiveSignature({
+          allObservations24h: slice3h,
+          openTerrainTrim,
+          siteCalibration,
+          closestStrikeMi: closestStrike15m,
+          nowMs: ts,
+          enabled: severeConvectiveRiskEnabled,
+        });
+        if (severeConv.active) {
+          emitEvent(
+            'severe_convective_rotation',
+            'warning',
+            '⚠️ Elevated Tornadic Activity Risk — Check NWS',
+            severeConv.summary,
+            ts
+          );
+        }
+
+        const tropical = evaluateTropicalRapidDeepeningWatch({
+          pressureInHg: obs.pressureInHg,
+          pressureDelta1HrInHg: pDelta1h,
+          pressureDelta3HrInHg: pDelta3h,
+          est10mPeakGustMph: Math.max(estOpen.estPeakGustMph, gusty.est10mPeakGustMph),
+        });
+        if (tropical.active) {
+          emitEvent(
+            'tropical_rapid_deepening_watch',
+            tropical.severity === 'hurricane_gale' ? 'warning' : 'watch',
+            'Tropical / Rapid-Deepening Watch',
+            tropical.summary,
+            ts
+          );
+        }
+
+        const seaBreeze = evaluateSeaLakeBreeze({
+          allObservations24h: slice3h,
+          siteCalibration,
+          openTerrainTrim,
+          nowMs: ts,
+        });
+        if (seaBreeze.active) {
+          emitEvent(
+            'sea_lake_breeze_front',
+            'watch',
+            'Sea / Lake Breeze Front',
+            seaBreeze.summary,
+            ts
+          );
+        }
+
+        const downslope = evaluateDownslopeWarming({
+          allObservations24h: slice3h,
+          siteCalibration,
+          openTerrainTrim,
+          nowMs: ts,
+        });
+        if (downslope.active) {
+          emitEvent(
+            'downslope_warming_foehn',
+            'watch',
+            'Downslope Warming (Foehn / Chinook)',
+            downslope.summary,
             ts
           );
         }

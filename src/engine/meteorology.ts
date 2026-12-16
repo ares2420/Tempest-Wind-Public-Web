@@ -2,25 +2,36 @@ import {
   ApproachingSystemAnalysis,
   BatteryHealthStatus,
   BoundaryLayerState,
+  CompassSector8,
   CoolingRegime,
   DEFAULT_SITE_CALIBRATION,
   DistributionBin,
+  DownslopeWarmingAnalysis,
   EMPTY_APPROACHING_SYSTEM,
+  EMPTY_DOWNSLOPE_WARMING,
   EMPTY_FRONTAL_BOUNDARY,
   EMPTY_GUSTY_CONDITIONS,
+  EMPTY_LAKE_EFFECT_SNOW,
+  EMPTY_SEA_LAKE_BREEZE,
+  EMPTY_SEVERE_CONVECTIVE,
   EMPTY_SQUALL_LINE,
   EMPTY_STORM_LIFECYCLE,
+  EMPTY_TROPICAL_STORM_WATCH,
   EMPTY_WMO_PRESSURE_TENDENCY,
   FeelsLikeMode,
   FrontalBoundaryAnalysis,
   FrontalRegime,
   GustyConditionsAnalysis,
   HistoryPoint,
+  LakeEffectSnowAnalysis,
   LightningStrikeEvent,
   PrecipitationPhase,
   PrecipitationPhaseAnalysis,
   RapidWindGustSpike,
   Rolling1hPeakGustSummary,
+  SeaLakeBreezeAnalysis,
+  SECTOR_CENTER_DEG,
+  SevereConvectiveAnalysis,
   SiteCalibrationConfig,
   SkyCoverEstimate,
   SquallLineAnalysis,
@@ -34,16 +45,39 @@ import {
   SynopticPressureRegime,
   ThermalComfortIndex,
   ThermalComfortMode,
+  TropicalStormWatchAnalysis,
   ValleyColdPoolStage,
   WmoPressureTendency,
 } from './types';
-import { calibrateRainIncrementBase, estimateOpenTerrainWind } from './calibration';
+import {
+  calibrateRainIncrementBase,
+  estimateOpenTerrainWind,
+  getOpenWaterSectors,
+  sectorFromDegrees,
+} from './calibration';
 import { celsiusToFahrenheit, clamp, degreesToCardinal, fahrenheitToCelsius } from './units';
 
 const METERS_TO_FEET = 3.28084;
 const VALLEY_STAGE1_SOLAR_MAX_WM2 = 25.0;
 const VALLEY_STAGE1_CALM_WIND_MIN_MPH = 5.5;
 const VALLEY_STAGE2_SPREAD_MAX_F = 4.0;
+
+/**
+ * Extended Barometer Sanity Range (27.20 inHg – 31.20 inHg / ~921 mb – 1057 mb)
+ * Allows extreme tropical cyclones & intense mid-latitude bomb cyclones without filtering out
+ * valid low-pressure plunges while rejecting corrupt sensor spikes.
+ */
+export const MIN_VALID_BAROMETER_INHG = 27.20;
+export const MAX_VALID_BAROMETER_INHG = 31.20;
+
+export function isValidBarometerInHg(pressureInHg: number | null | undefined): boolean {
+  return (
+    typeof pressureInHg === 'number' &&
+    Number.isFinite(pressureInHg) &&
+    pressureInHg >= MIN_VALID_BAROMETER_INHG &&
+    pressureInHg <= MAX_VALID_BAROMETER_INHG
+  );
+}
 
 export function calculateDewPointF(airTempF: number, relativeHumidityPct: number): number {
   const tempC = fahrenheitToCelsius(airTempF);
@@ -423,7 +457,7 @@ export function resolveSynopticPressureRegime(params: {
     approachingSystemActive = false,
   } = params;
 
-  if (!Number.isFinite(pressureInHg) || pressureInHg < 20) {
+  if (!isValidBarometerInHg(pressureInHg)) {
     return { regime: SynopticPressureRegime.NEUTRAL, label: null };
   }
 
@@ -986,7 +1020,7 @@ export function evaluateStormSystemLifecycle(params: {
   const isSaturatedOrMoist = dewPointSpreadF <= 5.0 || cloudBaseFt < 2000;
   const isSystemStillOverhead =
     pressureDelta3HrInHg <= -0.03 ||
-    (pressureInHg > 20 && pressureInHg < 30.0 && (isOvercast || isSaturatedOrMoist));
+    (isValidBarometerInHg(pressureInHg) && pressureInHg < 30.0 && (isOvercast || isSaturatedOrMoist));
 
   if (hasMeasurableRain2Hr && isSystemStillOverhead) {
     return {
@@ -1067,7 +1101,7 @@ export function evaluateSquallLine(params: {
       ? (validTemps[validTemps.length - 1].airTempF ?? 0) - (validTemps[0].airTempF ?? 0)
       : 0;
 
-  const validPress = obs30m.filter((o) => o.pressureInHg > 20);
+  const validPress = obs30m.filter((o) => isValidBarometerInHg(o.pressureInHg));
   const pressureDelta30mInHg =
     validPress.length >= 2
       ? validPress[validPress.length - 1].pressureInHg - validPress[0].pressureInHg
@@ -1170,6 +1204,424 @@ export function evaluateGustyConditions(params: {
       : active
       ? `Gusty Conditions Watch: ${gustFactor.toFixed(1)}x gust factor (peak ${rawPeakGustMph.toFixed(0)} mph raw / ${est10mPeakGustMph.toFixed(0)} mph 10m est).`
       : 'Steady boundary-layer flow.',
+  };
+}
+
+function isOnshoreFromWaterSectors(
+  directionDeg: number,
+  waterSectors: CompassSector8[],
+  toleranceDeg = 35
+): CompassSector8 | null {
+  const norm = normalizeDeg360(directionDeg);
+  const directSector = sectorFromDegrees(norm);
+  if (waterSectors.includes(directSector)) return directSector;
+  for (const sector of waterSectors) {
+    const diff = Math.abs(signedAngularShiftDeg(SECTOR_CENTER_DEG[sector], norm));
+    if (diff <= toleranceDeg) return sector;
+  }
+  return null;
+}
+
+/**
+ * Waterfront Sea Breeze / Lake Breeze Front Detector (strictly gated on Open-Water sector <= 2 km).
+ * Triggers only during daytime (Solar > 100 W/m²) when wind shifts onshore from an Open-Water
+ * sector by >= 40° paired with a rapid temperature drop (<= -3.0°F in 60 min) and humidity rise
+ * (>= +5% RH in 60 min). Inland/suburban/valley stations without Open-Water sectors return inactive.
+ */
+export function evaluateSeaLakeBreeze(params: {
+  allObservations24h: StormObservation[];
+  siteCalibration: SiteCalibrationConfig;
+  openTerrainTrim: number;
+  nowMs: number;
+}): SeaLakeBreezeAnalysis {
+  const { allObservations24h, siteCalibration, openTerrainTrim, nowMs } = params;
+  const waterSectors2Km = getOpenWaterSectors(siteCalibration, 2);
+  if (waterSectors2Km.length === 0 || allObservations24h.length < 3) {
+    return { ...EMPTY_SEA_LAKE_BREEZE };
+  }
+
+  const latest = allObservations24h[allObservations24h.length - 1];
+  if (!latest) return { ...EMPTY_SEA_LAKE_BREEZE };
+
+  // Strictly daytime solar heating gate (> 100 W/m²)
+  if (latest.solarRadiationWm2 == null || latest.solarRadiationWm2 <= 100) {
+    return { ...EMPTY_SEA_LAKE_BREEZE };
+  }
+
+  if (latest.airTempF == null || latest.relativeHumidityPct == null) {
+    return { ...EMPTY_SEA_LAKE_BREEZE };
+  }
+
+  const estLatest = estimateOpenTerrainWind(
+    latest.avgMph,
+    latest.gustMph,
+    latest.directionDeg,
+    openTerrainTrim,
+    siteCalibration,
+    true
+  );
+  if (latest.avgMph < 2.5 && estLatest.estSustainedMph < 3.5) {
+    return { ...EMPTY_SEA_LAKE_BREEZE };
+  }
+
+  const onshoreSector = isOnshoreFromWaterSectors(latest.directionDeg, waterSectors2Km, 35);
+  if (!onshoreSector) {
+    return { ...EMPTY_SEA_LAKE_BREEZE };
+  }
+
+  // Reference observation ~60 minutes prior (searching 40–75 min window)
+  const target60m = nowMs - 60 * 60_000;
+  let ref60m: StormObservation | null = null;
+  let bestDist = Infinity;
+  for (const o of allObservations24h) {
+    const dtMin = (nowMs - o.timestampMs) / 60_000;
+    if (dtMin < 35 || dtMin > 75) continue;
+    if (o.airTempF == null || o.relativeHumidityPct == null) continue;
+    const dist = Math.abs(o.timestampMs - target60m);
+    if (dist < bestDist) {
+      bestDist = dist;
+      ref60m = o;
+    }
+  }
+  if (!ref60m || ref60m.airTempF == null || ref60m.relativeHumidityPct == null) {
+    return { ...EMPTY_SEA_LAKE_BREEZE };
+  }
+
+  const windShift60mDeg = Math.abs(signedAngularShiftDeg(ref60m.directionDeg, latest.directionDeg));
+  const tempDelta60mF = latest.airTempF - ref60m.airTempF;
+  const humidityDelta60mPct = latest.relativeHumidityPct - ref60m.relativeHumidityPct;
+
+  const active =
+    windShift60mDeg >= 40 &&
+    tempDelta60mF <= -3.0 &&
+    humidityDelta60mPct >= 5.0;
+
+  if (!active) {
+    return {
+      active: false,
+      waterSector: onshoreSector,
+      windShift60mDeg,
+      tempDelta60mF,
+      humidityDelta60mPct,
+      summary: 'No onshore sea or lake breeze front detected.',
+    };
+  }
+
+  const fromCard = degreesToCardinal(ref60m.directionDeg);
+  const toCard = degreesToCardinal(latest.directionDeg);
+  return {
+    active: true,
+    waterSector: onshoreSector,
+    windShift60mDeg,
+    tempDelta60mF,
+    humidityDelta60mPct,
+    summary: `Sea / Lake Breeze Front: Onshore shift ${fromCard}→${toCard} (${Math.round(windShift60mDeg)}° from ${onshoreSector} water), Temp ${tempDelta60mF.toFixed(1)}°F & RH +${humidityDelta60mPct.toFixed(0)}% in 60m.`,
+  };
+}
+
+/**
+ * Lake-Effect Snow Band Detector (strictly gated on Open-Water sector <= 5 km or manual Open Water compass).
+ * Triggers ❄️ Lake-Effect Snow Band Risk when Air Temp <= 33.0°F, Wet Bulb <= 32.0°F,
+ * brisk onshore/cold-sector wind (10m Open Wind >= 12.0 mph), and low cloud deck/high moisture
+ * (LCL <= 2,200 ft && RH >= 80%) OR active haptic precipitation (> 0.00 in/hr), even under steady
+ * or rising barometric pressure.
+ */
+export function evaluateLakeEffectSnowBand(params: {
+  siteCalibration: SiteCalibrationConfig;
+  airTempF: number;
+  wetBulbTempF: number;
+  relativeHumidityPct: number;
+  cloudBaseFt: number | null;
+  windDirectionDeg: number;
+  est10mWindMph: number;
+  isActivePrecip: boolean;
+  isColdAirAdvection?: boolean;
+}): LakeEffectSnowAnalysis {
+  const {
+    siteCalibration,
+    airTempF,
+    wetBulbTempF,
+    relativeHumidityPct,
+    cloudBaseFt,
+    windDirectionDeg,
+    est10mWindMph,
+    isActivePrecip,
+    isColdAirAdvection = false,
+  } = params;
+
+  const waterSectors5Km = getOpenWaterSectors(siteCalibration, 5);
+  if (waterSectors5Km.length === 0) {
+    return { ...EMPTY_LAKE_EFFECT_SNOW };
+  }
+
+  const isFreezingColumn = airTempF <= 33.0 && wetBulbTempF <= 32.0;
+  const isOnshore = isOnshoreFromWaterSectors(windDirectionDeg, waterSectors5Km, 45) !== null;
+  const isColdSectorFlow =
+    isColdAirAdvection || isAngleInSector(windDirectionDeg, 247.5, 67.5);
+  const isBriskColdOnshore = est10mWindMph >= 12.0 && (isOnshore || isColdSectorFlow);
+  const hasLowDeckOrPrecip =
+    isActivePrecip ||
+    (cloudBaseFt != null && cloudBaseFt <= 2200 && relativeHumidityPct >= 80);
+
+  const active = isFreezingColumn && isBriskColdOnshore && hasLowDeckOrPrecip;
+
+  return {
+    active,
+    waterSectors: waterSectors5Km,
+    airTempF,
+    wetBulbTempF,
+    est10mWindMph,
+    cloudBaseFt,
+    relativeHumidityPct,
+    isActivePrecip,
+    summary: active
+      ? `❄️ Lake-Effect Snow Band Risk (${waterSectors5Km.join('/')} water fetch · Air ${airTempF.toFixed(1)}°F · Tw ${wetBulbTempF.toFixed(1)}°F · 10m ${est10mWindMph.toFixed(0)} mph · ${isActivePrecip ? 'Active Precip' : `LCL ${cloudBaseFt?.toLocaleString() ?? '--'} ft / ${Math.round(relativeHumidityPct)}% RH`}).`
+      : 'No lake-effect snow band signature.',
+  };
+}
+
+/**
+ * Severe Convective & Tornadic Risk Signature Detector (Top Red Banner Priority, Toggle-Gated).
+ * Evaluates only when enabled is true. Triggers ⚠️ Elevated Tornadic Activity Risk — Check NWS
+ * whenever a rapid 15-min barometric plunge (<= -0.05 inHg/15m) occurs alongside a sharp
+ * wind direction shift (>= 75°/15m), severe gusts (10m Gust >= 45 mph OR Raw Gust >= 35 mph),
+ * and active lightning (<= 12 mi).
+ */
+export function evaluateSevereConvectiveSignature(params: {
+  allObservations24h: StormObservation[];
+  rapidWindSpikes?: RapidWindGustSpike[];
+  openTerrainTrim: number;
+  siteCalibration: SiteCalibrationConfig;
+  closestStrikeMi: number | null;
+  nowMs: number;
+  enabled?: boolean;
+}): SevereConvectiveAnalysis {
+  const {
+    allObservations24h,
+    rapidWindSpikes = [],
+    openTerrainTrim,
+    siteCalibration,
+    closestStrikeMi,
+    nowMs,
+    enabled = true,
+  } = params;
+  if (!enabled) {
+    return { ...EMPTY_SEVERE_CONVECTIVE, closestStrikeMi };
+  }
+  if (allObservations24h.length < 2 || closestStrikeMi == null || closestStrikeMi > 12.0) {
+    return { ...EMPTY_SEVERE_CONVECTIVE, closestStrikeMi };
+  }
+
+  const cutoff15m = nowMs - 16 * 60_000;
+  const obs15m = allObservations24h.filter((o) => o.timestampMs >= cutoff15m);
+  if (obs15m.length < 2) {
+    return { ...EMPTY_SEVERE_CONVECTIVE, closestStrikeMi };
+  }
+
+  const latest = obs15m[obs15m.length - 1];
+  const validPress15m = obs15m.filter((o) => isValidBarometerInHg(o.pressureInHg));
+  let pressureDelta15mInHg = 0;
+  if (validPress15m.length >= 2) {
+    const latestP = validPress15m[validPress15m.length - 1].pressureInHg;
+    let maxPriorP = validPress15m[0].pressureInHg;
+    for (let i = 0; i < validPress15m.length - 1; i++) {
+      if (validPress15m[i].pressureInHg > maxPriorP) {
+        maxPriorP = validPress15m[i].pressureInHg;
+      }
+    }
+    pressureDelta15mInHg = Math.min(
+      latestP - validPress15m[0].pressureInHg,
+      latestP - maxPriorP
+    );
+  }
+
+  let windShift15mDeg = 0;
+  let rawPeakGustMph = 0;
+  let est10mPeakGustMph = 0;
+  for (const o of obs15m) {
+    if (o.gustMph > rawPeakGustMph) {
+      rawPeakGustMph = o.gustMph;
+    }
+    const est = estimateOpenTerrainWind(
+      o.avgMph,
+      o.gustMph,
+      o.directionDeg,
+      openTerrainTrim,
+      siteCalibration,
+      true
+    );
+    if (est.estPeakGustMph > est10mPeakGustMph) {
+      est10mPeakGustMph = est.estPeakGustMph;
+    }
+    const shift = Math.abs(signedAngularShiftDeg(o.directionDeg, latest.directionDeg));
+    if (shift > windShift15mDeg) {
+      windShift15mDeg = shift;
+    }
+  }
+
+  for (const spike of rapidWindSpikes) {
+    if (spike.timestampMs < cutoff15m) continue;
+    if (spike.gustMph > rawPeakGustMph) {
+      rawPeakGustMph = spike.gustMph;
+    }
+    const est = estimateOpenTerrainWind(
+      spike.avgMph,
+      spike.gustMph,
+      spike.directionDeg,
+      openTerrainTrim,
+      siteCalibration,
+      true
+    );
+    if (est.estPeakGustMph > est10mPeakGustMph) {
+      est10mPeakGustMph = est.estPeakGustMph;
+    }
+    const shift = Math.abs(signedAngularShiftDeg(spike.directionDeg, latest.directionDeg));
+    if (shift > windShift15mDeg) {
+      windShift15mDeg = shift;
+    }
+  }
+
+  const active =
+    pressureDelta15mInHg <= -0.05 &&
+    windShift15mDeg >= 75 &&
+    (est10mPeakGustMph >= 45.0 || rawPeakGustMph >= 35.0) &&
+    closestStrikeMi <= 12.0;
+
+  return {
+    active,
+    pressureDelta15mInHg,
+    windShift15mDeg,
+    rawPeakGustMph,
+    est10mPeakGustMph,
+    closestStrikeMi,
+    summary: active
+      ? `⚠️ Elevated Tornadic Activity Risk — Check NWS: ΔP ${pressureDelta15mInHg.toFixed(2)} inHg/15m • Shift ${Math.round(windShift15mDeg)}° • Gust ${rawPeakGustMph.toFixed(0)} mph raw (${est10mPeakGustMph.toFixed(0)} mph 10m) • Lightning ${closestStrikeMi.toFixed(1)} mi — Check NWS Doppler radar and official warnings immediately.`
+      : 'No severe convective or tornadic surface signature.',
+  };
+}
+
+/**
+ * Tropical / Rapid-Deepening Storm Watch Detector.
+ * Triggers when barometric pressure drops rapidly (<= -0.09 inHg/1h OR <= -0.20 inHg/3h) paired
+ * with 10m Open Gusts >= 39 mph (Tropical Storm force) or >= 58 mph (Hurricane / Severe Gale force).
+ */
+export function evaluateTropicalRapidDeepeningWatch(params: {
+  pressureInHg: number;
+  pressureDelta1HrInHg: number;
+  pressureDelta3HrInHg: number;
+  est10mPeakGustMph: number;
+}): TropicalStormWatchAnalysis {
+  const { pressureInHg, pressureDelta1HrInHg, pressureDelta3HrInHg, est10mPeakGustMph } = params;
+
+  const rapidDeepening = pressureDelta1HrInHg <= -0.09 || pressureDelta3HrInHg <= -0.20;
+  if (!rapidDeepening || est10mPeakGustMph < 39.0) {
+    return {
+      active: false,
+      severity: 'none',
+      pressureDelta1HrInHg,
+      pressureDelta3HrInHg,
+      est10mPeakGustMph,
+      label: 'Clear',
+      summary: 'No tropical or rapid-deepening pressure crash detected.',
+    };
+  }
+
+  const isHurricaneGale = est10mPeakGustMph >= 58.0;
+  const forceText = isHurricaneGale ? 'Hurricane / Severe Gale Force' : 'Tropical Storm Force';
+  const label = isHurricaneGale
+    ? 'Tropical / Rapid-Deepening Watch (Hurricane / Severe Gale)'
+    : 'Tropical / Rapid-Deepening Watch (Tropical Storm Force)';
+  const pStr = isValidBarometerInHg(pressureInHg) ? `${pressureInHg.toFixed(2)} inHg` : '--';
+
+  return {
+    active: true,
+    severity: isHurricaneGale ? 'hurricane_gale' : 'tropical_storm',
+    pressureDelta1HrInHg,
+    pressureDelta3HrInHg,
+    est10mPeakGustMph,
+    label,
+    summary: `Tropical / Rapid-Deepening Watch (${forceText}): Pressure ${pStr} (${pressureDelta1HrInHg.toFixed(2)} inHg/1h, ${pressureDelta3HrInHg.toFixed(2)} inHg/3h) with 10m Peak Gust ${est10mPeakGustMph.toFixed(0)} mph.`,
+  };
+}
+
+/**
+ * Mountain Downslope Warming (Chinook / Foehn Wind Detector).
+ * Strictly gated on 17-point Open-Meteo terrain relief >= 750 ft (>= 228.6 m) within 3 km.
+ * Triggers when brisk cross-ridge winds (10m Wind >= 15 mph) produce a sudden temperature spike
+ * (>= +5.0°F/hr) alongside a sharp humidity plunge (<= -15% RH/hr).
+ */
+export function evaluateDownslopeWarming(params: {
+  allObservations24h: StormObservation[];
+  siteCalibration: SiteCalibrationConfig;
+  openTerrainTrim: number;
+  nowMs: number;
+}): DownslopeWarmingAnalysis {
+  const { allObservations24h, siteCalibration, openTerrainTrim, nowMs } = params;
+  const maxReliefM = siteCalibration.detectedMaxRidgeReliefMeters ?? 0;
+  const maxReliefFt = maxReliefM * METERS_TO_FEET;
+
+  // Strict terrain relief gate: >= 750 ft (>= 228.6 m) within 3 km
+  if (maxReliefM < 228.6 || allObservations24h.length < 3) {
+    return { ...EMPTY_DOWNSLOPE_WARMING, maxReliefFt };
+  }
+
+  const latest = allObservations24h[allObservations24h.length - 1];
+  if (!latest || latest.airTempF == null || latest.relativeHumidityPct == null) {
+    return { ...EMPTY_DOWNSLOPE_WARMING, maxReliefFt };
+  }
+
+  const estLatest = estimateOpenTerrainWind(
+    latest.avgMph,
+    latest.gustMph,
+    latest.directionDeg,
+    openTerrainTrim,
+    siteCalibration,
+    true
+  );
+  // Check brisk cross-ridge 10m wind (>= 15 mph sustained or 15+ mph gust with >= 10 mph sustained)
+  const effective10mWind =
+    estLatest.estSustainedMph >= 15.0
+      ? estLatest.estSustainedMph
+      : estLatest.estSustainedMph >= 10.0
+      ? estLatest.estPeakGustMph
+      : estLatest.estSustainedMph;
+
+  // Find observation ~60 minutes prior (45–75 min window)
+  const target60m = nowMs - 60 * 60_000;
+  let ref1h: StormObservation | null = null;
+  let bestDist = Infinity;
+  for (const o of allObservations24h) {
+    const dtMin = (nowMs - o.timestampMs) / 60_000;
+    if (dtMin < 40 || dtMin > 75) continue;
+    if (o.airTempF == null || o.relativeHumidityPct == null) continue;
+    const dist = Math.abs(o.timestampMs - target60m);
+    if (dist < bestDist) {
+      bestDist = dist;
+      ref1h = o;
+    }
+  }
+  if (!ref1h || ref1h.airTempF == null || ref1h.relativeHumidityPct == null) {
+    return { ...EMPTY_DOWNSLOPE_WARMING, maxReliefFt };
+  }
+
+  const tempDelta1HrF = latest.airTempF - ref1h.airTempF;
+  const humidityDelta1HrPct = latest.relativeHumidityPct - ref1h.relativeHumidityPct;
+
+  const active =
+    effective10mWind >= 15.0 &&
+    tempDelta1HrF >= 5.0 &&
+    humidityDelta1HrPct <= -15.0;
+
+  return {
+    active,
+    maxReliefFt,
+    est10mWindMph: effective10mWind,
+    tempDelta1HrF,
+    humidityDelta1HrPct,
+    label: active ? 'Downslope Warming (Foehn / Chinook)' : 'Inactive',
+    summary: active
+      ? `Downslope Warming (Foehn / Chinook): +${tempDelta1HrF.toFixed(1)}°F/hr & ${humidityDelta1HrPct.toFixed(0)}% RH/hr on ${effective10mWind.toFixed(0)} mph 10m cross-ridge wind (Relief ${Math.round(maxReliefFt).toLocaleString()} ft).`
+      : 'No downslope Foehn / Chinook compression warming signature.',
   };
 }
 
@@ -1300,7 +1752,7 @@ export function analyzeFrontalBoundary(params: {
   }
 
   // Barometric fall-then-rise trough inflection & hourly rate
-  const validP = windowObservations.filter((o) => o.pressureInHg > 20);
+  const validP = windowObservations.filter((o) => isValidBarometerInHg(o.pressureInHg));
   let pressureTroughDropInHg = 0;
   let pressureReboundInHg = 0;
   let pressureRateInHgHr = 0;
@@ -1532,6 +1984,7 @@ export function classifyPrecipitationPhase(params: {
   windDirectionDeg: number;
   pressureDelta3HrInHg: number;
   pressureDelta1HrInHg?: number;
+  relativeHumidityPct?: number;
   skyCover?: SkyCoverEstimate;
   siteCalibration?: SiteCalibrationConfig;
 }): PrecipitationPhaseAnalysis {
@@ -1557,6 +2010,7 @@ export function classifyPrecipitationPhase(params: {
     windDirectionDeg,
     pressureDelta3HrInHg,
     pressureDelta1HrInHg = 0,
+    relativeHumidityPct,
     solarRadiationWm2,
     skyCover,
     siteCalibration = DEFAULT_SITE_CALIBRATION,
@@ -1749,6 +2203,27 @@ export function classifyPrecipitationPhase(params: {
     wetBulbTempF <= 37.5 &&
     hasPostFrontalColdAirAloft;
 
+  // Derive RH when caller didn't pass relativeHumidityPct explicitly
+  const resolvedRhPct =
+    relativeHumidityPct != null && Number.isFinite(relativeHumidityPct)
+      ? clamp(relativeHumidityPct, 0, 100)
+      : clamp(100 - 5 * spreadF, 5, 100);
+
+  // Strictly waterfront-gated (Open-Water sector <= 5 km) Lake-Effect Snow Band Risk
+  const lakeEffectEval = evaluateLakeEffectSnowBand({
+    siteCalibration,
+    airTempF,
+    wetBulbTempF,
+    relativeHumidityPct: resolvedRhPct,
+    cloudBaseFt,
+    windDirectionDeg,
+    est10mWindMph: Math.max(resolved10mAvg, peakGustMph),
+    isActivePrecip,
+    isColdAirAdvection,
+  });
+  const lakeEffectSnowRisk = lakeEffectEval.active;
+  const lakeEffectSnowSummary = lakeEffectEval.active ? lakeEffectEval.summary : null;
+
   let potentialPhaseLabel = 'Pure Rain';
   let isWintryPotential = false;
   let isFreezingPotential = false;
@@ -1852,6 +2327,10 @@ export function classifyPrecipitationPhase(params: {
       );
     }
 
+    if (lakeEffectSnowRisk && lakeEffectSnowSummary) {
+      sentences.push(lakeEffectSnowSummary);
+    }
+
     if (isDewPointSpreadNarrowing) {
       sentences.push(
         `Dew point spread is narrowing (1h ΔTd ${dewPointDelta1HrF >= 0 ? '+' : ''}${dewPointDelta1HrF.toFixed(1)}°F), signaling boundary-layer moistening.`
@@ -1916,6 +2395,8 @@ export function classifyPrecipitationPhase(params: {
       cloudBaseStatus,
       cloudBaseFt,
       surfaceHazard,
+      lakeEffectSnowRisk,
+      lakeEffectSnowSummary,
       rationale,
       transitionForecast,
     };
@@ -1942,6 +2423,8 @@ export function classifyPrecipitationPhase(params: {
     valleyFeelsLikeOffsetF: 0,
     cloudBaseStatus,
     cloudBaseFt,
+    lakeEffectSnowRisk,
+    lakeEffectSnowSummary,
     transitionForecast,
   };
 
@@ -2034,6 +2517,12 @@ export function resolveStormConditionLevel(params: {
   gustyConditionsActive?: boolean;
   approachingSystemActive?: boolean;
   activeSystemBreakActive?: boolean;
+  severeConvectiveActive?: boolean;
+  tropicalHurricaneForceActive?: boolean;
+  tropicalStormWatchActive?: boolean;
+  seaLakeBreezeActive?: boolean;
+  downslopeWarmingActive?: boolean;
+  lakeEffectSnowActive?: boolean;
 }): StormConditionLevel {
   const {
     gustTriggered,
@@ -2050,10 +2539,18 @@ export function resolveStormConditionLevel(params: {
     gustyConditionsActive = false,
     approachingSystemActive = false,
     activeSystemBreakActive = false,
+    severeConvectiveActive = false,
+    tropicalHurricaneForceActive = false,
+    tropicalStormWatchActive = false,
+    seaLakeBreezeActive = false,
+    downslopeWarmingActive = false,
+    lakeEffectSnowActive = false,
   } = params;
 
   // Tier 1: Severe Alerts
   if (
+    severeConvectiveActive ||
+    tropicalHurricaneForceActive ||
     gustTriggered ||
     lightningTriggered ||
     squallLineActive ||
@@ -2065,12 +2562,16 @@ export function resolveStormConditionLevel(params: {
 
   // Tier 2: Active Precipitation, Active System Break, Watches & Incoming Systems
   if (
+    tropicalStormWatchActive ||
     heavyRainWatchActive ||
     liveRainRateInHr > 0.0005 ||
     isHapticPrecipOnsetActive ||
     activeSystemBreakActive ||
     elevatedWindWatchActive ||
     gustyConditionsActive ||
+    seaLakeBreezeActive ||
+    downslopeWarmingActive ||
+    lakeEffectSnowActive ||
     approachingSystemActive ||
     pressureFallWatchActive ||
     isFrontalPassageRegime(frontalRegime)
@@ -2111,7 +2612,7 @@ export function classifyWmoPressureTendency(
   pressureDelta1HrInHg: number,
   refTimeMs: number
 ): WmoPressureTendency {
-  const valid = allObservations24h.filter((o) => o.pressureInHg > 20);
+  const valid = allObservations24h.filter((o) => isValidBarometerInHg(o.pressureInHg));
   if (valid.length < 3) {
     return EMPTY_WMO_PRESSURE_TENDENCY;
   }
@@ -2341,6 +2842,7 @@ export function buildStormSummary(params: {
   recentStrikes: LightningStrikeEvent[];
   rapidWindSpikes?: RapidWindGustSpike[];
   lastPrecipOnsetMs: number | null;
+  severeConvectiveRiskEnabled?: boolean;
   nowMs?: number;
 }): StormTelemetrySummary {
   const {
@@ -2355,6 +2857,7 @@ export function buildStormSummary(params: {
     recentStrikes,
     rapidWindSpikes = [],
     lastPrecipOnsetMs,
+    severeConvectiveRiskEnabled = true,
     nowMs = Date.now(),
   } = params;
 
@@ -2422,7 +2925,7 @@ export function buildStormSummary(params: {
       directionDeg: o.directionDeg,
       rawRainIn: o.rainIntervalIn,
       calibratedRainBaseIn: calBase,
-      pressureInHg: o.pressureInHg > 0 ? o.pressureInHg : null,
+      pressureInHg: isValidBarometerInHg(o.pressureInHg) ? o.pressureInHg : null,
       dewPointF: o.dewPointF,
     };
   });
@@ -2552,18 +3055,28 @@ export function buildStormSummary(params: {
   // Multi-window barometric deltas (3h, 1h, 30m)
   const refTimeMs = latest?.timestampMs ?? nowMs;
   const obs3hRef = allObservations24h.find(
-    (o) => o.timestampMs >= refTimeMs - 3 * 3600_000 - 15 * 60_000 && o.pressureInHg > 20
+    (o) =>
+      o.timestampMs >= refTimeMs - 3 * 3600_000 - 15 * 60_000 &&
+      isValidBarometerInHg(o.pressureInHg)
   );
   const obs1hRefP = allObservations24h.find(
-    (o) => o.timestampMs >= refTimeMs - 3600_000 - 10 * 60_000 && o.pressureInHg > 20
+    (o) =>
+      o.timestampMs >= refTimeMs - 3600_000 - 10 * 60_000 &&
+      isValidBarometerInHg(o.pressureInHg)
   );
 
   const pressureDelta3HrInHg =
-    latest && latest.pressureInHg > 20 && obs3hRef && obs3hRef.pressureInHg > 20
+    latest &&
+    isValidBarometerInHg(latest.pressureInHg) &&
+    obs3hRef &&
+    isValidBarometerInHg(obs3hRef.pressureInHg)
       ? latest.pressureInHg - obs3hRef.pressureInHg
       : 0;
   const pressureDelta1HrInHg =
-    latest && latest.pressureInHg > 20 && obs1hRefP && obs1hRefP.pressureInHg > 20
+    latest &&
+    isValidBarometerInHg(latest.pressureInHg) &&
+    obs1hRefP &&
+    isValidBarometerInHg(obs1hRefP.pressureInHg)
       ? latest.pressureInHg - obs1hRefP.pressureInHg
       : 0;
 
@@ -2727,6 +3240,74 @@ export function buildStormSummary(params: {
     refTimeMs
   );
 
+  // Domain-gated Microclimate & Extreme Weather Detectors:
+  // 1. Waterfront Sea Breeze / Lake Breeze Front (strictly gated on Open-Water sector <= 2 km)
+  const seaLakeBreeze = evaluateSeaLakeBreeze({
+    allObservations24h,
+    siteCalibration,
+    openTerrainTrim,
+    nowMs: refTimeMs,
+  });
+
+  // 2. Lake-Effect Snow Band Risk (strictly gated on Open-Water sector <= 5 km)
+  const latestEst10m =
+    latest != null
+      ? estimateOpenTerrainWind(
+          latest.avgMph,
+          latest.gustMph,
+          latest.directionDeg,
+          openTerrainTrim,
+          siteCalibration,
+          true
+        )
+      : null;
+  const lakeEffectSnow =
+    latest != null && latest.airTempF != null && latest.wetBulbTempF != null && latestEst10m != null
+      ? evaluateLakeEffectSnowBand({
+          siteCalibration,
+          airTempF: latest.airTempF,
+          wetBulbTempF: latest.wetBulbTempF,
+          relativeHumidityPct: latest.relativeHumidityPct ?? clamp(100 - 5 * currentSpread, 5, 100),
+          cloudBaseFt: currentCloudBaseFt,
+          windDirectionDeg: latest.directionDeg,
+          est10mWindMph: Math.max(latestEst10m.estSustainedMph, latestEst10m.estPeakGustMph),
+          isActivePrecip: isActiveHapticRain,
+          isColdAirAdvection,
+        })
+      : { ...EMPTY_LAKE_EFFECT_SNOW };
+
+  // 3. Severe Convective & Tornadic Risk Signature (Top Red Banner Priority, Toggle-Gated)
+  const severeConvective = evaluateSevereConvectiveSignature({
+    allObservations24h,
+    rapidWindSpikes,
+    openTerrainTrim,
+    siteCalibration,
+    closestStrikeMi,
+    nowMs: refTimeMs,
+    enabled: severeConvectiveRiskEnabled,
+  });
+
+  // 4. Tropical / Rapid-Deepening Storm Watch
+  const recent1hPeak10m = Math.max(
+    peak10mGustMph,
+    gustyConditions.est10mPeakGustMph,
+    latestEst10m?.estPeakGustMph ?? 0
+  );
+  const tropicalStormWatch = evaluateTropicalRapidDeepeningWatch({
+    pressureInHg: latest?.pressureInHg ?? 29.92,
+    pressureDelta1HrInHg,
+    pressureDelta3HrInHg,
+    est10mPeakGustMph: recent1hPeak10m,
+  });
+
+  // 5. Mountain Downslope Warming (Chinook / Foehn — strictly gated on >= 750 ft relief within 3 km)
+  const downslopeWarming = evaluateDownslopeWarming({
+    allObservations24h,
+    siteCalibration,
+    openTerrainTrim,
+    nowMs: refTimeMs,
+  });
+
   return {
     interval,
     windPoints,
@@ -2776,6 +3357,11 @@ export function buildStormSummary(params: {
     stormLifecycle,
     squallLine,
     gustyConditions,
+    seaLakeBreeze,
+    lakeEffectSnow,
+    severeConvective,
+    tropicalStormWatch,
+    downslopeWarming,
     hasConfirmedLightning: totalStrikes > 0 && closestStrikeMi !== null,
     lightningStrikeCount: totalStrikes,
     closestStrikeMi,

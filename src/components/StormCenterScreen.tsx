@@ -238,6 +238,7 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
         windDirectionDeg: telemetry.windDirectionDeg,
         pressureDelta3HrInHg: stormSummary.pressureDelta3HrInHg,
         pressureDelta1HrInHg: stormSummary.pressureDelta1HrInHg,
+        relativeHumidityPct: telemetry.relativeHumidityPct,
         skyCover,
         siteCalibration,
       }),
@@ -256,7 +257,10 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
 
   const hasActiveStormAlert =
     isLive &&
-    (gustTriggered ||
+    (stormSummary.severeConvective.active ||
+      (stormSummary.tropicalStormWatch.active &&
+        stormSummary.tropicalStormWatch.severity === 'hurricane_gale') ||
+      gustTriggered ||
       lightningTriggered ||
       stormSummary.squallLine.active ||
       stormSummary.gustyConditions.lowLevelShearWatchActive ||
@@ -348,6 +352,7 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
     isLive &&
     (phaseAnalysis.isFreezingPotential ||
       phaseAnalysis.isWintryPotential ||
+      Boolean(phaseAnalysis.lakeEffectSnowRisk) ||
       phaseAnalysis.surfaceHazard !== SurfaceHazardRisk.NONE ||
       phaseAnalysis.isActiveFog ||
       phaseAnalysis.valleyColdPoolStage !== ValleyColdPoolStage.INACTIVE);
@@ -383,6 +388,10 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
 
   const windShiftSub = !hasObs
     ? undefined
+    : stormSummary.downslopeWarming.active
+    ? 'Downslope Warming (Foehn / Chinook)'
+    : stormSummary.seaLakeBreeze.active
+    ? 'Sea / Lake Breeze Front'
     : frontal.windShiftType === 'steady'
     ? frontal.label
     : `${frontal.fromCardinal} → ${frontal.toCardinal} · ${frontal.label}`;
@@ -533,6 +542,26 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
+                {stormSummary.severeConvective.active && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap bg-rose-500/20 text-rose-700 dark:text-rose-200 border-rose-500/50">
+                    ⚠️ Elevated Tornadic Activity Risk — Check NWS
+                  </span>
+                )}
+                {stormSummary.tropicalStormWatch.active && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/40">
+                    Tropical / Rapid-Deepening
+                  </span>
+                )}
+                {stormSummary.downslopeWarming.active && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40">
+                    Downslope Warming (Foehn / Chinook)
+                  </span>
+                )}
+                {stormSummary.seaLakeBreeze.active && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/40">
+                    Sea / Lake Breeze Front
+                  </span>
+                )}
                 {stormSummary.squallLine.active && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/40">
                     Squall Line
@@ -624,8 +653,16 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
             <p className="mt-3 rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] px-3 py-2 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
               {!hasObs
                 ? 'Connect your Tempest station to monitor peak gusts, shear turbulence, squall lines, and directional wind shifts.'
+                : stormSummary.severeConvective.active
+                ? stormSummary.severeConvective.summary
+                : stormSummary.tropicalStormWatch.active
+                ? stormSummary.tropicalStormWatch.summary
                 : stormSummary.squallLine.active
                 ? stormSummary.squallLine.summary
+                : stormSummary.downslopeWarming.active
+                ? stormSummary.downslopeWarming.summary
+                : stormSummary.seaLakeBreeze.active
+                ? stormSummary.seaLakeBreeze.summary
                 : stormSummary.gustyConditions.lowLevelShearWatchActive
                 ? stormSummary.gustyConditions.summary
                 : isFrontalPassageRegime(frontal.regime)
@@ -671,7 +708,15 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
 
               <span
                 className={`font-mono text-xs font-semibold whitespace-nowrap ${
-                  isLive && (isPressureFallWatchActive || stormSummary.approachingSystem.active)
+                  isLive &&
+                  (stormSummary.severeConvective.active ||
+                    (stormSummary.tropicalStormWatch.active &&
+                      stormSummary.tropicalStormWatch.severity === 'hurricane_gale'))
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : isLive &&
+                      (stormSummary.tropicalStormWatch.active ||
+                        isPressureFallWatchActive ||
+                        stormSummary.approachingSystem.active)
                     ? 'text-amber-600 dark:text-amber-400'
                     : isLive && synopticPressure.regime === SynopticPressureRegime.HIGH_PRESSURE_RIDGE
                     ? 'text-emerald-600 dark:text-emerald-400'
@@ -682,6 +727,10 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
               >
                 {!isLive
                   ? '--'
+                  : stormSummary.severeConvective.active
+                  ? '⚠️ Tornadic Risk — Check NWS'
+                  : stormSummary.tropicalStormWatch.active
+                  ? 'Tropical / Rapid-Deepening'
                   : stormSummary.approachingSystem.active
                   ? 'Approaching System'
                   : isPressureFallWatchActive
@@ -921,6 +970,11 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
           {isLive && phaseAnalysis.isActiveFog && (
             <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold border bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 border-indigo-500/35 whitespace-nowrap">
               🌫️ Active Fog
+            </span>
+          )}
+          {isLive && (phaseAnalysis.lakeEffectSnowRisk || stormSummary.lakeEffectSnow.active) && (
+            <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold border bg-sky-500/15 text-sky-700 dark:text-sky-200 border-sky-500/45 whitespace-nowrap">
+              ❄️ Lake-Effect Snow Band Risk
             </span>
           )}
           <span

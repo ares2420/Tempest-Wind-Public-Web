@@ -41,6 +41,8 @@ export interface OverpassSectorObservation {
   buildingCount: number;
   woodCount: number;
   treeCount: number;
+  waterCount: number;
+  closestWaterMeters: number | null;
   closestFeatureMeters: number | null;
   summary: string;
 }
@@ -50,6 +52,10 @@ export interface OverpassScanResult {
   sectors: Partial<Record<CompassSector8, OverpassSectorObservation>>;
   totalBuildings: number;
   totalWoodFeatures: number;
+  totalWaterFeatures: number;
+  detectedWaterSectors2Km: CompassSector8[];
+  detectedWaterSectors5Km: CompassSector8[];
+  closestWaterDistanceMeters: number | null;
   fallbackReason?: string;
 }
 
@@ -176,7 +182,8 @@ export async function fetchOverpassLocalObstructions(
 ): Promise<OverpassScanResult> {
   const latStr = latDeg.toFixed(6);
   const lonStr = lonDeg.toFixed(6);
-  const query = `[out:json][timeout:6];(way(around:${OVERPASS_SCAN_RADIUS_M},${latStr},${lonStr})["building"];way(around:${OVERPASS_SCAN_RADIUS_M},${latStr},${lonStr})["natural"="wood"];way(around:${OVERPASS_SCAN_RADIUS_M},${latStr},${lonStr})["landuse"="forest"];relation(around:${OVERPASS_SCAN_RADIUS_M},${latStr},${lonStr})["natural"="wood"];relation(around:${OVERPASS_SCAN_RADIUS_M},${latStr},${lonStr})["landuse"="forest"];node(around:120,${latStr},${lonStr})["natural"="tree"];);out center tags;`;
+  // 200m local buildings, trees, woods, and water fetch + 5km major water bodies (coastline, bay, lakes/seas)
+  const query = `[out:json][timeout:6];(way(around:${OVERPASS_SCAN_RADIUS_M},${latStr},${lonStr})["building"];way(around:${OVERPASS_SCAN_RADIUS_M},${latStr},${lonStr})["natural"="wood"];way(around:${OVERPASS_SCAN_RADIUS_M},${latStr},${lonStr})["landuse"="forest"];relation(around:${OVERPASS_SCAN_RADIUS_M},${latStr},${lonStr})["natural"="wood"];relation(around:${OVERPASS_SCAN_RADIUS_M},${latStr},${lonStr})["landuse"="forest"];node(around:120,${latStr},${lonStr})["natural"="tree"];way(around:${OVERPASS_SCAN_RADIUS_M},${latStr},${lonStr})["natural"~"water|coastline|bay"];relation(around:${OVERPASS_SCAN_RADIUS_M},${latStr},${lonStr})["natural"~"water|coastline|bay"];way(around:${OVERPASS_SCAN_RADIUS_M},${latStr},${lonStr})["water"="lake"];way(around:${OVERPASS_SCAN_RADIUS_M},${latStr},${lonStr})["waterway"~"river|riverbank"];way(around:5000,${latStr},${lonStr})["natural"~"coastline|bay"];relation(around:5000,${latStr},${lonStr})["natural"~"coastline|bay"];way(around:5000,${latStr},${lonStr})["water"~"lake|reservoir|bay|lagoon|sea|ocean"];relation(around:5000,${latStr},${lonStr})["water"~"lake|reservoir|bay|lagoon|sea|ocean"];);out center tags;`;
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), OVERPASS_TIMEOUT_MS);
@@ -198,6 +205,10 @@ export async function fetchOverpassLocalObstructions(
         sectors: {},
         totalBuildings: 0,
         totalWoodFeatures: 0,
+        totalWaterFeatures: 0,
+        detectedWaterSectors2Km: [],
+        detectedWaterSectors5Km: [],
+        closestWaterDistanceMeters: null,
         fallbackReason: `Overpass returned HTTP ${res.status}`,
       };
     }
@@ -212,6 +223,8 @@ export async function fetchOverpassLocalObstructions(
       closestWoodM: number;
       treeCount: number;
       closestTreeM: number;
+      waterCount: number;
+      closestWaterM: number;
     };
 
     const buckets: Record<CompassSector8, Accumulator> = {} as Record<CompassSector8, Accumulator>;
@@ -223,11 +236,17 @@ export async function fetchOverpassLocalObstructions(
         closestWoodM: Infinity,
         treeCount: 0,
         closestTreeM: Infinity,
+        waterCount: 0,
+        closestWaterM: Infinity,
       };
     }
 
     let totalBuildings = 0;
     let totalWoodFeatures = 0;
+    let totalWaterFeatures = 0;
+    const water2KmSet = new Set<CompassSector8>();
+    const water5KmSet = new Set<CompassSector8>();
+    let closestWaterDistanceMeters: number | null = null;
 
     for (const el of elements) {
       const fLat = typeof el?.center?.lat === 'number' ? el.center.lat : el?.lat;
@@ -235,13 +254,41 @@ export async function fetchOverpassLocalObstructions(
       if (typeof fLat !== 'number' || typeof fLon !== 'number') continue;
 
       const distM = haversineDistanceMeters(latDeg, lonDeg, fLat, fLon);
-      // Skip features centered right on top of the sensor mount (<5m)
-      if (!Number.isFinite(distM) || distM < 5 || distM > OVERPASS_SCAN_RADIUS_M + 25) continue;
+      if (!Number.isFinite(distM) || distM < 5 || distM > 5200) continue;
 
       const bearing = initialBearingDegrees(latDeg, lonDeg, fLat, fLon);
       const sector = sectorFromDegrees(bearing);
       const tags = el?.tags ?? {};
       const acc = buckets[sector];
+
+      const isMajorWater =
+        tags.natural === 'coastline' ||
+        tags.natural === 'bay' ||
+        (typeof tags.water === 'string' &&
+          /^(lake|reservoir|bay|lagoon|sea|ocean)$/i.test(tags.water));
+      const isLocalWater =
+        isMajorWater ||
+        tags.natural === 'water' ||
+        tags.waterway === 'river' ||
+        tags.waterway === 'riverbank';
+
+      if (isLocalWater) {
+        totalWaterFeatures += 1;
+        if (distM <= OVERPASS_SCAN_RADIUS_M + 25) {
+          acc.waterCount += 1;
+          if (distM < acc.closestWaterM) acc.closestWaterM = distM;
+        }
+        if (isMajorWater || distM <= OVERPASS_SCAN_RADIUS_M + 25) {
+          if (distM <= 2000) water2KmSet.add(sector);
+          if (distM <= 5000) water5KmSet.add(sector);
+          if (closestWaterDistanceMeters === null || distM < closestWaterDistanceMeters) {
+            closestWaterDistanceMeters = Math.round(distM);
+          }
+        }
+        continue;
+      }
+
+      if (distM > OVERPASS_SCAN_RADIUS_M + 25) continue;
 
       if (tags.natural === 'wood' || tags.landuse === 'forest') {
         acc.woodCount += 1;
@@ -293,6 +340,9 @@ export async function fetchOverpassLocalObstructions(
           acc.buildingCount === 1
             ? `1 building (${Math.round(acc.closestBuildingM)} m)`
             : `${acc.buildingCount} buildings (nearest ${Math.round(acc.closestBuildingM)} m)`;
+      } else if (acc.waterCount >= 1 && Number.isFinite(acc.closestWaterM)) {
+        closestFeatureMeters = Math.round(acc.closestWaterM);
+        summary = `Open water fetch (${Math.round(acc.closestWaterM)} m)`;
       }
 
       sectors[sec] = {
@@ -301,6 +351,8 @@ export async function fetchOverpassLocalObstructions(
         buildingCount: acc.buildingCount,
         woodCount: acc.woodCount,
         treeCount: acc.treeCount,
+        waterCount: acc.waterCount,
+        closestWaterMeters: Number.isFinite(acc.closestWaterM) ? Math.round(acc.closestWaterM) : null,
         closestFeatureMeters,
         summary,
       };
@@ -311,6 +363,10 @@ export async function fetchOverpassLocalObstructions(
       sectors,
       totalBuildings,
       totalWoodFeatures,
+      totalWaterFeatures,
+      detectedWaterSectors2Km: COMPASS_SECTORS_8.filter((s) => water2KmSet.has(s)),
+      detectedWaterSectors5Km: COMPASS_SECTORS_8.filter((s) => water5KmSet.has(s)),
+      closestWaterDistanceMeters,
     };
   } catch (err) {
     const isAbort = err instanceof DOMException && err.name === 'AbortError';
@@ -319,6 +375,10 @@ export async function fetchOverpassLocalObstructions(
       sectors: {},
       totalBuildings: 0,
       totalWoodFeatures: 0,
+      totalWaterFeatures: 0,
+      detectedWaterSectors2Km: [],
+      detectedWaterSectors5Km: [],
+      closestWaterDistanceMeters: null,
       fallbackReason: isAbort
         ? 'OSM Overpass request timed out'
         : 'OSM Overpass unavailable',
@@ -432,6 +492,18 @@ export function computeGpsTopographicCalibration(params: {
       osmObstructionSummary = null;
     }
 
+    // Apply Open-Water smooth-fetch macro terrain (z0 = 0.0002 m) when 200 m OSM scan detects
+    // unobstructed water bodies in this compass sector without rising terrain ahead.
+    if (
+      !preserveLocalObstructions &&
+      osmSector &&
+      osmSector.waterCount > 0 &&
+      localObstruction === LocalObstructionType.NONE_OPEN &&
+      maxDelta < 15.0
+    ) {
+      macroTerrain = MacroTerrainType.OPEN_WATER;
+    }
+
     sectorMap[sector] = {
       macroTerrain,
       localObstruction,
@@ -515,6 +587,15 @@ export function computeGpsTopographicCalibration(params: {
     gpsLastScanSummary: summaryBanner,
     gpsMapScanIncluded: mapScanIncluded,
     gpsAdjustedSectorCount: adjustedSectorCount,
+    detectedWaterSectors2Km: mapScanIncluded
+      ? overpassScan?.detectedWaterSectors2Km ?? []
+      : existingCalibration.detectedWaterSectors2Km ?? [],
+    detectedWaterSectors5Km: mapScanIncluded
+      ? overpassScan?.detectedWaterSectors5Km ?? []
+      : existingCalibration.detectedWaterSectors5Km ?? [],
+    closestWaterDistanceMeters: mapScanIncluded
+      ? overpassScan?.closestWaterDistanceMeters ?? null
+      : existingCalibration.closestWaterDistanceMeters ?? null,
     hasManualEdits: false,
     valleyColdPool: updatedValleyConfig,
   };
@@ -611,6 +692,10 @@ export async function fetchAndComputeGpsCalibration(params: {
         sectors: {},
         totalBuildings: 0,
         totalWoodFeatures: 0,
+        totalWaterFeatures: 0,
+        detectedWaterSectors2Km: existingCalibration?.detectedWaterSectors2Km ?? [],
+        detectedWaterSectors5Km: existingCalibration?.detectedWaterSectors5Km ?? [],
+        closestWaterDistanceMeters: existingCalibration?.closestWaterDistanceMeters ?? null,
         fallbackReason: 'Manual obstructions preserved',
       })
     : fetchOverpassLocalObstructions(lat, lon);

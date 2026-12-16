@@ -88,6 +88,13 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
   const lifecycle = summary.stormLifecycle;
   const squall = summary.squallLine;
   const gusty = summary.gustyConditions;
+  const severeConvective = summary.severeConvective;
+  const tropicalWatch = summary.tropicalStormWatch;
+  const seaLakeBreeze = summary.seaLakeBreeze;
+  const lakeEffectSnowActive = Boolean(
+    phaseAnalysis.lakeEffectSnowRisk || summary.lakeEffectSnow.active
+  );
+  const downslopeWarming = summary.downslopeWarming;
 
   const estPeak = estimateOpenTerrainWind(
     summary.avgWindMph,
@@ -130,9 +137,16 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
     (effectivePeakGustMph >= Math.max(12, gustThresholdMph * 0.8) ||
       estPeak.estPeakGustMph >= 20.0);
 
+  const isTropicalHurricaneForce =
+    hasLiveData && tropicalWatch.active && tropicalWatch.severity === 'hurricane_gale';
+  const isTropicalStormWatch =
+    hasLiveData && tropicalWatch.active && tropicalWatch.severity === 'tropical_storm';
+
   const hasActiveStormAlert =
     hasLiveData &&
-    (gustTriggered ||
+    (severeConvective.active ||
+      isTropicalHurricaneForce ||
+      gustTriggered ||
       lightningTriggered ||
       squall.active ||
       gusty.lowLevelShearWatchActive ||
@@ -157,6 +171,12 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
         gustyConditionsActive: gusty.active,
         approachingSystemActive: isApproachingSystemCondition,
         activeSystemBreakActive: isActiveSystemBreakCondition,
+        severeConvectiveActive: severeConvective.active,
+        tropicalHurricaneForceActive: isTropicalHurricaneForce,
+        tropicalStormWatchActive: isTropicalStormWatch,
+        seaLakeBreezeActive: seaLakeBreeze.active,
+        downslopeWarmingActive: downslopeWarming.active,
+        lakeEffectSnowActive,
       })
     : StormConditionLevel.QUIET;
 
@@ -223,6 +243,36 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
       );
     }
 
+    if (lakeEffectSnowActive) {
+      coActivePills.push({
+        id: 'lake-effect-snow',
+        label: '❄️ Lake-Effect Snow Band Risk',
+        toneClass:
+          'bg-sky-500/15 text-sky-800 dark:text-sky-200 border-sky-500/45',
+      });
+      coActiveSubtextParts.push('❄️ Lake-Effect Snow Band Risk');
+    }
+
+    if (seaLakeBreeze.active) {
+      coActivePills.push({
+        id: 'sea-lake-breeze',
+        label: 'Sea / Lake Breeze Front',
+        toneClass:
+          'bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 border-cyan-500/45',
+      });
+      coActiveSubtextParts.push(seaLakeBreeze.summary);
+    }
+
+    if (downslopeWarming.active) {
+      coActivePills.push({
+        id: 'downslope-warming',
+        label: 'Downslope Warming (Foehn / Chinook)',
+        toneClass:
+          'bg-amber-500/15 text-amber-800 dark:text-amber-200 border-amber-500/45',
+      });
+      coActiveSubtextParts.push(downslopeWarming.summary);
+    }
+
     if (level === StormConditionLevel.QUIET && synopticRegime.label) {
       coActivePills.push({
         id: 'synoptic-regime',
@@ -265,6 +315,12 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
 
   if (hasLiveData && level === StormConditionLevel.WARNING) {
     const reasons: string[] = [];
+    if (severeConvective.active) {
+      reasons.push(severeConvective.summary);
+    }
+    if (isTropicalHurricaneForce) {
+      reasons.push(tropicalWatch.summary);
+    }
     if (lightningTriggered && summary.closestStrikeMi != null) {
       reasons.push(
         `Lightning ${summary.closestStrikeMi.toFixed(1)} mi (≤ ${lightningThresholdMi} mi)`
@@ -292,7 +348,12 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
       );
     }
 
-    if (
+    // Top Red Banner Priority: Elevated Tornadic Activity Risk -> Tropical Hurricane Force -> Active Storm Alert -> Squall Line -> Shear
+    if (severeConvective.active) {
+      headline = '⚠️ Elevated Tornadic Activity Risk — Check NWS';
+    } else if (isTropicalHurricaneForce) {
+      headline = 'Tropical / Rapid-Deepening Watch';
+    } else if (
       lightningTriggered ||
       gustTriggered ||
       phaseAnalysis.activePhase === PrecipitationPhase.FREEZING_RAIN
@@ -310,6 +371,10 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
     primaryDetail = cleanReasons.join(' • ') || phaseAnalysis.rationale;
   } else if (hasLiveData && level === StormConditionLevel.WATCH) {
     const reasons: string[] = [];
+
+    if (isTropicalStormWatch) {
+      reasons.push(tropicalWatch.summary);
+    }
 
     // Stage 2: Lead with exact Active Precipitation / Heavy Rain telemetry when raining
     if (summary.heavyRainWatchActive || isActivePrecipCondition) {
@@ -335,6 +400,18 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
       );
     }
 
+    if (seaLakeBreeze.active) {
+      reasons.push(seaLakeBreeze.summary);
+    }
+
+    if (downslopeWarming.active) {
+      reasons.push(downslopeWarming.summary);
+    }
+
+    if (lakeEffectSnowActive) {
+      reasons.push(phaseAnalysis.lakeEffectSnowSummary ?? summary.lakeEffectSnow.summary);
+    }
+
     if (isApproachingSystemCondition) {
       // Stage 1: Pre-Storm Arrival (strictly 0.00 in rain in past 2h)
       const clearSkyNote =
@@ -353,7 +430,9 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
     }
 
     // Select specific highest-priority Tier 2 headline
-    if (summary.heavyRainWatchActive) {
+    if (isTropicalStormWatch) {
+      headline = 'Tropical / Rapid-Deepening Watch';
+    } else if (summary.heavyRainWatchActive) {
       headline = 'Heavy Rain Watch';
     } else if (isActivePrecipCondition) {
       headline = `Active Precipitation • ${precipTypeLabel}`;
@@ -363,6 +442,12 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
       headline = 'Elevated Wind / Gust Watch';
     } else if (gusty.active) {
       headline = 'Gusty Conditions Watch';
+    } else if (seaLakeBreeze.active) {
+      headline = 'Sea / Lake Breeze Front';
+    } else if (downslopeWarming.active) {
+      headline = 'Downslope Warming (Foehn / Chinook)';
+    } else if (lakeEffectSnowActive) {
+      headline = '❄️ Lake-Effect Snow Band Risk';
     } else if (isApproachingSystemCondition) {
       headline = 'Approaching System';
     } else if (isFrontalPassageRegime(frontal.regime)) {

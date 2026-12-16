@@ -843,7 +843,11 @@ export const PressureDewPointChart: React.FC<{
   isLoading?: boolean;
 }> = ({ points, title = 'Sea-Level Pressure & Dew Point', isLoading = false }) => {
   const valid = points.filter(
-    (p) => p.pressureInHg != null && Number.isFinite(p.pressureInHg) && p.pressureInHg > 15 && p.pressureInHg < 34
+    (p) =>
+      p.pressureInHg != null &&
+      Number.isFinite(p.pressureInHg) &&
+      p.pressureInHg >= 27.20 &&
+      p.pressureInHg <= 31.20
   );
   const w = 720;
   const h = 210;
