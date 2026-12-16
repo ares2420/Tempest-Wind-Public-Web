@@ -323,7 +323,6 @@ export const WindHistoryChart: React.FC<{
   const hovered = activeIdx != null ? activePoints[activeIdx] : null;
   const hoveredOverlay =
     hasOverlay && activeIdx != null ? activeOverlayPoints![activeIdx] : null;
-  const cursorXFrac = activeIdx != null ? xFor(activeIdx) / w : 0;
 
   // Expanded inspection summary statistics
   let peakGustPt = activePoints[0];
@@ -422,72 +421,6 @@ export const WindHistoryChart: React.FC<{
         {...handlers}
         className="relative touch-none select-none cursor-crosshair"
       >
-        {hovered && activeIdx != null && (
-          <div
-            className={`pointer-events-none absolute top-1 z-20 rounded-xl bg-slate-900/95 dark:bg-slate-950/95 text-white border border-slate-700/80 shadow-lg backdrop-blur-sm font-mono-tabular whitespace-nowrap ${
-              isExpanded ? 'px-3.5 py-2.5 text-xs' : 'px-2.5 py-2 text-[11px]'
-            }`}
-            style={{
-              left: `${cursorXFrac * 100}%`,
-              transform: `translateX(${-clamp(cursorXFrac, 0.06, 0.94) * 100}%)`,
-            }}
-          >
-            <div
-              className={`${
-                isExpanded ? 'text-[11px]' : 'text-[10px]'
-              } text-slate-300 font-medium border-b border-slate-700/80 pb-1 mb-1`}
-            >
-              {formatTooltipTime(hovered.timestampMs)} · {Math.round(hovered.directionDeg)}°{' '}
-              {degreesToCardinal(hovered.directionDeg)}
-            </div>
-            {hoveredOverlay ? (
-              <div className={`grid grid-cols-2 ${isExpanded ? 'gap-4' : 'gap-3'}`}>
-                <div>
-                  <div className="text-[9.5px] uppercase tracking-wider text-slate-400">
-                    Raw ({uLabel})
-                  </div>
-                  <div className="flex items-center gap-1.5 mt-0.5">
-                    <span className="text-amber-400 font-bold">
-                      G {convertWindFromMph(hovered.gustMph, unit).toFixed(1)}
-                    </span>
-                    <span className="text-sky-400 font-bold">
-                      A {convertWindFromMph(hovered.avgMph, unit).toFixed(1)}
-                    </span>
-                    <span className="text-emerald-400 font-semibold">
-                      L {convertWindFromMph(hovered.lullMph, unit).toFixed(1)}
-                    </span>
-                  </div>
-                </div>
-                <div className="border-l border-slate-700/80 pl-2.5">
-                  <div className="text-[9.5px] uppercase tracking-wider text-purple-300">
-                    10m Open ({uLabel})
-                  </div>
-                  <div className="flex items-center gap-1.5 mt-0.5">
-                    <span className="text-purple-400 font-bold">
-                      G {convertWindFromMph(hoveredOverlay.gustMph, unit).toFixed(1)}
-                    </span>
-                    <span className="text-cyan-400 font-bold">
-                      A {convertWindFromMph(hoveredOverlay.avgMph, unit).toFixed(1)}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className={`flex items-center ${isExpanded ? 'gap-3 mt-1' : 'gap-2 mt-0.5'}`}>
-                <span className={`text-amber-400 font-bold ${isExpanded ? 'text-sm' : ''}`}>
-                  Gust {convertWindFromMph(hovered.gustMph, unit).toFixed(1)}
-                </span>
-                <span className={`text-sky-400 font-bold ${isExpanded ? 'text-sm' : ''}`}>
-                  Avg {convertWindFromMph(hovered.avgMph, unit).toFixed(1)}
-                </span>
-                <span className={`text-emerald-400 font-semibold ${isExpanded ? 'text-xs' : ''}`}>
-                  Lull {convertWindFromMph(hovered.lullMph, unit).toFixed(1)} {uLabel}
-                </span>
-              </div>
-            )}
-          </div>
-        )}
-
         <svg
           viewBox={`0 0 ${w} ${h}`}
           className="w-full h-auto block pointer-events-none transition-all duration-300"
@@ -527,7 +460,7 @@ export const WindHistoryChart: React.FC<{
             </g>
           ))}
 
-          {/* Red dashed Alert Threshold line with inline Alert: XX mph label */}
+          {/* Red dashed Alert Threshold line with left-anchored Alert: XX mph label */}
           {thresholdY >= pad.top && thresholdY <= pad.top + plotH && (
             <g>
               <line
@@ -541,9 +474,9 @@ export const WindHistoryChart: React.FC<{
                 strokeDasharray="6 4"
               />
               <text
-                x={w - pad.right - 4}
+                x={pad.left + 12}
                 y={Math.max(pad.top + 11, thresholdY - 5)}
-                textAnchor="end"
+                textAnchor="start"
                 className="fill-rose-500 dark:fill-rose-400 font-mono text-[10.5px] font-bold"
               >
                 Alert: {Math.round(thresholdDisplay)} {uLabel}
@@ -667,6 +600,166 @@ export const WindHistoryChart: React.FC<{
               {formatAxisTime(activePoints[idx].timestampMs, spanMs)}
             </text>
           ))}
+
+          {/* Highest-layer SVG Scrubbing Crosshair Tooltip (clamped & left-flipping near right edge) */}
+          {hovered && activeIdx != null && (() => {
+            const cursorX = xFor(activeIdx);
+            const boxW = hoveredOverlay ? 245 : 210;
+            const boxH = 56;
+            const rawBoxX =
+              cursorX > w - (boxW + 15) ? cursorX - (boxW + 10) : cursorX + 12;
+            const boxX = clamp(rawBoxX, 8, w - boxW - 8);
+            const boxY = pad.top + 4;
+            const unitUpper = uLabel.toUpperCase();
+            const rawGustStr = convertWindFromMph(hovered.gustMph, unit).toFixed(1);
+            const rawAvgStr = convertWindFromMph(hovered.avgMph, unit).toFixed(1);
+            const rawLullStr = convertWindFromMph(hovered.lullMph, unit).toFixed(1);
+            const openGustStr = hoveredOverlay
+              ? convertWindFromMph(hoveredOverlay.gustMph, unit).toFixed(1)
+              : '';
+            const openAvgStr = hoveredOverlay
+              ? convertWindFromMph(hoveredOverlay.avgMph, unit).toFixed(1)
+              : '';
+
+            return (
+              <g className="pointer-events-none">
+                <rect
+                  x={boxX}
+                  y={boxY}
+                  width={boxW}
+                  height={boxH}
+                  rx={8}
+                  fill="#0B1218"
+                  fillOpacity="0.96"
+                  stroke="#334155"
+                  strokeWidth="1"
+                />
+                <text
+                  x={boxX + 12}
+                  y={boxY + 14}
+                  fill="#CBD5E1"
+                  fontSize="9.5"
+                  fontWeight="600"
+                  className="font-mono"
+                >
+                  {formatTooltipTime(hovered.timestampMs)} · {Math.round(hovered.directionDeg)}°{' '}
+                  {degreesToCardinal(hovered.directionDeg)}
+                </text>
+                <line
+                  x1={boxX + 10}
+                  y1={boxY + 20}
+                  x2={boxX + boxW - 10}
+                  y2={boxY + 20}
+                  stroke="#334155"
+                  strokeWidth="0.75"
+                />
+
+                {hoveredOverlay ? (
+                  <>
+                    {/* Left Column: RAW */}
+                    <text
+                      x={boxX + 12}
+                      y={boxY + 33}
+                      fill="#94A3B8"
+                      fontSize="8.5"
+                      fontWeight="700"
+                      letterSpacing="0.4"
+                      className="font-mono"
+                    >
+                      RAW ({unitUpper})
+                    </text>
+                    <text
+                      x={boxX + 12}
+                      y={boxY + 47}
+                      fontSize="9"
+                      className="font-mono"
+                    >
+                      <tspan fill="#FBBF24" fontWeight="700">
+                        G {rawGustStr}
+                      </tspan>
+                      <tspan fill="#64748B"> • </tspan>
+                      <tspan fill="#38BDF8" fontWeight="700">
+                        A {rawAvgStr}
+                      </tspan>
+                      <tspan fill="#64748B"> • </tspan>
+                      <tspan fill="#34D399" fontWeight="600">
+                        L {rawLullStr}
+                      </tspan>
+                    </text>
+
+                    {/* Column Separator */}
+                    <line
+                      x1={boxX + 132}
+                      y1={boxY + 25}
+                      x2={boxX + 132}
+                      y2={boxY + 50}
+                      stroke="#334155"
+                      strokeWidth="0.75"
+                    />
+
+                    {/* Right Column: 10M OPEN */}
+                    <text
+                      x={boxX + 138}
+                      y={boxY + 33}
+                      fill="#D8B4FE"
+                      fontSize="8.5"
+                      fontWeight="700"
+                      letterSpacing="0.4"
+                      className="font-mono"
+                    >
+                      10M OPEN ({unitUpper})
+                    </text>
+                    <text
+                      x={boxX + 138}
+                      y={boxY + 47}
+                      fontSize="9"
+                      className="font-mono"
+                    >
+                      <tspan fill="#C084FC" fontWeight="700">
+                        G {openGustStr}
+                      </tspan>
+                      <tspan fill="#64748B"> • </tspan>
+                      <tspan fill="#22D3EE" fontWeight="700">
+                        A {openAvgStr}
+                      </tspan>
+                    </text>
+                  </>
+                ) : (
+                  <>
+                    <text
+                      x={boxX + 12}
+                      y={boxY + 33}
+                      fill="#94A3B8"
+                      fontSize="8.5"
+                      fontWeight="700"
+                      letterSpacing="0.4"
+                      className="font-mono"
+                    >
+                      WIND ({unitUpper})
+                    </text>
+                    <text
+                      x={boxX + 12}
+                      y={boxY + 47}
+                      fontSize="9.5"
+                      className="font-mono"
+                    >
+                      <tspan fill="#FBBF24" fontWeight="700">
+                        G {rawGustStr}
+                      </tspan>
+                      <tspan fill="#64748B"> • </tspan>
+                      <tspan fill="#38BDF8" fontWeight="700">
+                        A {rawAvgStr}
+                      </tspan>
+                      <tspan fill="#64748B"> • </tspan>
+                      <tspan fill="#34D399" fontWeight="600">
+                        L {rawLullStr}
+                      </tspan>
+                    </text>
+                  </>
+                )}
+              </g>
+            );
+          })()}
         </svg>
       </div>
 
