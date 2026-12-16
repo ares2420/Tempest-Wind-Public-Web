@@ -459,7 +459,7 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
       className={wrapperClasses}
       aria-label="Live weather status and alert banner"
     >
-      <div className={pinned ? 'max-w-[1100px] mx-auto px-4 py-2' : ''}>
+      <div className={pinned ? 'w-full max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-2' : ''}>
         {/* Row 1: Icon + Specific Headline + Peak Wind */}
         <div className="flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2 min-w-0">

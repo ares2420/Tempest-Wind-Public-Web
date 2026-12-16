@@ -411,6 +411,24 @@ export interface DistributionBin {
   pct: number;
 }
 
+export interface WmoPressureTendency {
+  code: number;
+  label: string;
+  shortLabel: string;
+  detail: string;
+}
+
+export interface Rolling1hPeakGustSummary {
+  rawPeakGustMph: number;
+  rawPeakDirectionDeg: number;
+  rawPeakTimestampMs: number | null;
+  est10mPeakGustMph: number;
+  est10mPeakDirectionDeg: number;
+  est10mPeakTimestampMs: number | null;
+  rawGustForEstPeakMph: number;
+  sampleCount: number;
+}
+
 export interface StormTelemetrySummary {
   interval: StormInterval;
   windPoints: HistoryPoint[];
@@ -424,12 +442,19 @@ export interface StormTelemetrySummary {
   avgWindMph: number;
   liveRainRateInHr: number;
   rainAccumIn: number;
+  rainAccum1HrIn: number;
   rainAccum2HrIn: number;
+  rainAccum3HrIn: number;
+  rainAccum6HrIn: number;
   rainAccum12HrIn: number;
   calibratedRainAccumBaseIn: number;
+  calibratedRainAccum1HrBaseIn: number;
+  calibratedRainAccum3HrBaseIn: number;
+  calibratedRainAccum6HrBaseIn: number;
   pressureDelta1HrInHg: number;
   pressureDelta3HrInHg: number;
   pressureDelta30mInHg: number;
+  wmoPressureTendency: WmoPressureTendency;
   tempDeltaF: number;
   tempDelta30mF: number;
   tempDelta3HrF: number;
@@ -654,8 +679,15 @@ export const EMPTY_GUSTY_CONDITIONS: GustyConditionsAnalysis = {
   summary: 'Steady boundary-layer flow.',
 };
 
+export const EMPTY_WMO_PRESSURE_TENDENCY: WmoPressureTendency = {
+  code: 4,
+  label: 'WMO 4 · Steady',
+  shortLabel: 'Steady',
+  detail: 'Awaiting 3h barometric history',
+};
+
 export const EMPTY_STORM_SUMMARY: StormTelemetrySummary = {
-  interval: StormInterval.TWELVE_HOURS,
+  interval: StormInterval.ONE_HOUR,
   windPoints: [],
   observations: [],
   committedPeakGustMph: 0,
@@ -667,12 +699,19 @@ export const EMPTY_STORM_SUMMARY: StormTelemetrySummary = {
   avgWindMph: 0,
   liveRainRateInHr: 0,
   rainAccumIn: 0,
+  rainAccum1HrIn: 0,
   rainAccum2HrIn: 0,
+  rainAccum3HrIn: 0,
+  rainAccum6HrIn: 0,
   rainAccum12HrIn: 0,
   calibratedRainAccumBaseIn: 0,
+  calibratedRainAccum1HrBaseIn: 0,
+  calibratedRainAccum3HrBaseIn: 0,
+  calibratedRainAccum6HrBaseIn: 0,
   pressureDelta1HrInHg: 0,
   pressureDelta3HrInHg: 0,
   pressureDelta30mInHg: 0,
+  wmoPressureTendency: EMPTY_WMO_PRESSURE_TENDENCY,
   tempDeltaF: 0,
   tempDelta30mF: 0,
   tempDelta3HrF: 0,

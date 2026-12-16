@@ -483,6 +483,8 @@ export function resolveExposureSector(
   return ExposureSector.OPEN_FIELD;
 }
 
+export const GUST_TURBULENCE_DAMPING = 0.60;
+
 export function estimateOpenTerrainGustMph(
   rawGustMph: number,
   directionDeg: number,
@@ -494,8 +496,7 @@ export function estimateOpenTerrainGustMph(
   const baseM = multiplierForDirection(siteCalibration, directionDeg, directionAlreadyCorrected);
   const trim = clamp(userCalibrationTrim, 0.80, 1.30);
   const effectiveM = baseM * trim;
-  const turbFactor = gustTurbulenceFactorForDirection(siteCalibration, directionDeg, directionAlreadyCorrected);
-  const gustFactor = Math.max(0.5, 1.0 + (effectiveM - 1.0) * turbFactor);
+  const gustFactor = Math.max(0.5, 1.0 + (effectiveM - 1.0) * GUST_TURBULENCE_DAMPING);
   return safeGust * gustFactor;
 }
 
@@ -518,8 +519,8 @@ export function compass10mGustMultiplier(
 ): number {
   const baseM = multiplierForDirection(siteCalibration, directionDeg, directionAlreadyCorrected);
   const trim = clamp(userCalibrationTrim, 0.80, 1.30);
-  const turbFactor = gustTurbulenceFactorForDirection(siteCalibration, directionDeg, directionAlreadyCorrected);
-  return Math.max(0.5, 1.0 + (baseM - 1.0) * turbFactor * trim);
+  const effectiveM = baseM * trim;
+  return Math.max(0.5, 1.0 + (effectiveM - 1.0) * GUST_TURBULENCE_DAMPING);
 }
 
 export function estimateOpenTerrainWind(

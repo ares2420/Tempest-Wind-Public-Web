@@ -3,6 +3,7 @@ import { BarChart3, Droplets, RotateCcw, SlidersHorizontal, Wind } from 'lucide-
 import {
   DistributionBin,
   LiveWindTick,
+  Rolling1hPeakGustSummary,
   SiteCalibrationConfig,
   WindSample,
   WindUnit,
@@ -85,6 +86,7 @@ export const RecentGustHistoryBar: React.FC<{
 
 export const OpenTerrainWindCard: React.FC<{
   liveTick: LiveWindTick;
+  rolling1hPeak?: Rolling1hPeakGustSummary;
   unit: WindUnit;
   openTerrainTrim: number;
   thresholdMph: number;
@@ -95,6 +97,7 @@ export const OpenTerrainWindCard: React.FC<{
   onTrimChanged: (trim: number) => void;
 }> = ({
   liveTick,
+  rolling1hPeak,
   unit,
   openTerrainTrim,
   thresholdMph,
@@ -113,10 +116,22 @@ export const OpenTerrainWindCard: React.FC<{
     true
   );
 
-  const estGustExceeded = alertsEnabled && isLiveData && est.estPeakGustMph >= thresholdMph;
+  const hasRolling1hPeak = Boolean(rolling1hPeak && rolling1hPeak.sampleCount > 0 && rolling1hPeak.est10mPeakTimestampMs != null);
+  const displayPeak10mMph = hasRolling1hPeak
+    ? rolling1hPeak!.est10mPeakGustMph
+    : est.estPeakGustMph;
+  const displayPeak10mDeltaMph = hasRolling1hPeak
+    ? rolling1hPeak!.est10mPeakGustMph - rolling1hPeak!.rawGustForEstPeakMph
+    : est.gustDeltaMph;
+  const peakStampDirDeg = hasRolling1hPeak
+    ? rolling1hPeak!.est10mPeakDirectionDeg
+    : liveTick.peakGustDirectionDeg ?? liveTick.directionDeg;
+  const peakStampTsMs = hasRolling1hPeak
+    ? rolling1hPeak!.est10mPeakTimestampMs!
+    : liveTick.peakGustTimestampMs ?? liveTick.lastUpdatedMs;
+
+  const estGustExceeded = alertsEnabled && isLiveData && displayPeak10mMph >= thresholdMph;
   const uLabel = windUnitLabel(unit);
-  const peakStampDirDeg = liveTick.peakGustDirectionDeg ?? liveTick.directionDeg;
-  const peakStampTsMs = liveTick.peakGustTimestampMs ?? liveTick.lastUpdatedMs;
 
   return (
     <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5">
@@ -154,7 +169,9 @@ export const OpenTerrainWindCard: React.FC<{
         </div>
 
         <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-3">
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">Est. 10m Peak Gust</div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+            Est. 10m Peak Gust (1h)
+          </div>
           <div className="flex items-baseline gap-1.5 mt-1">
             <span
               className={`text-2xl font-mono-tabular font-bold ${
@@ -163,14 +180,14 @@ export const OpenTerrainWindCard: React.FC<{
                   : 'text-amber-600 dark:text-amber-400'
               }`}
             >
-              {isLiveData ? formatWindValue(est.estPeakGustMph, unit) : '--'}
+              {isLiveData ? formatWindValue(displayPeak10mMph, unit) : '--'}
             </span>
             <span className="text-xs font-mono text-slate-500">{uLabel}</span>
           </div>
           <div className="text-[11px] font-mono-tabular text-amber-600 dark:text-amber-400 mt-0.5">
             {isLiveData
-              ? `${est.gustDeltaMph >= 0 ? '+' : ''}${convertWindFromMph(est.gustDeltaMph, unit).toFixed(1)} ${uLabel} vs raw`
-              : 'Turbulence-damped'}
+              ? `${displayPeak10mDeltaMph >= 0 ? '+' : ''}${convertWindFromMph(displayPeak10mDeltaMph, unit).toFixed(1)} ${uLabel} vs raw`
+              : '0.60× turbulence-damped'}
           </div>
           {isLiveData && peakStampTsMs > 0 && (
             <div className="text-[10.5px] font-mono-tabular text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">

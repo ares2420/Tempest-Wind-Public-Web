@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Calendar, Download, RefreshCw } from 'lucide-react';
+import { Calendar, ChevronLeft, ChevronRight, Download, RefreshCw, Table2 } from 'lucide-react';
 import {
   HistoryPoint,
   HistoryRange,
@@ -15,6 +15,7 @@ import {
 import {
   convertWindFromMph,
   degreesToCardinal,
+  formatTimeHMS,
   formatWindValue,
   mbToInHg,
   windUnitLabel,
@@ -108,6 +109,8 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
   const [show10m, setShow10m] = useState(preferences.isCompass10mMode);
   const [show10mOverlay, setShow10mOverlay] = useState(true);
   const [isWindChartExpanded, setIsWindChartExpanded] = useState(false);
+  const [tablePage, setTablePage] = useState(1);
+  const [tablePageSize, setTablePageSize] = useState<number>(50);
   const [startInput, setStartInput] = useState<string>(() =>
     toLocalDateTimeInputValue(customStartMs)
   );
@@ -118,6 +121,10 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
     setStartInput(toLocalDateTimeInputValue(customStartMs));
     setEndInput(toLocalDateTimeInputValue(customEndMs));
   }, [customStartMs, customEndMs]);
+
+  useEffect(() => {
+    setTablePage(1);
+  }, [activeRange, rawPoints.length, tablePageSize]);
 
   const {
     windUnit,
@@ -196,6 +203,61 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
     activeRange === HistoryRange.CUSTOM
       ? formatShortWindowLabel(customStartMs, customEndMs)
       : activeRange;
+
+  // Descending observation rows for the Historical Observations & Rain Comparison Table
+  const tableTotalRows = rawPoints.length;
+  const tableTotalPages = Math.max(1, Math.ceil(tableTotalRows / tablePageSize));
+  const safeTablePage = Math.min(tablePage, tableTotalPages);
+  const tableStartIdx = (safeTablePage - 1) * tablePageSize;
+
+  const paginatedTableRows = useMemo(() => {
+    if (rawPoints.length === 0) return [];
+    const desc = [...rawPoints].reverse();
+    const slice = desc.slice(tableStartIdx, tableStartIdx + tablePageSize);
+    return slice.map((pt) => {
+      const est = estimateOpenTerrainWind(
+        pt.avgMph,
+        pt.gustMph,
+        pt.directionDeg,
+        openTerrainTrim,
+        siteCalibration,
+        true
+      );
+      const seaLevelInHg =
+        pt.pressureInHg != null && Number.isFinite(pt.pressureInHg) && pt.pressureInHg > 15
+          ? pt.pressureInHg
+          : pt.stationPressureMb != null && Number.isFinite(pt.stationPressureMb)
+          ? mbToInHg(pt.stationPressureMb)
+          : null;
+      return {
+        timestampMs: pt.timestampMs,
+        directionDeg: pt.directionDeg,
+        rawAvgMph: pt.avgMph,
+        openAvgMph: est.estSustainedMph,
+        rawGustMph: pt.gustMph,
+        openGustMph: est.estPeakGustMph,
+        seaLevelPressureInHg: seaLevelInHg,
+        rawRainIn: pt.rawRainIn,
+        calibratedRainIn: pt.calibratedRainBaseIn * rainCalibrationTrim,
+      };
+    });
+  }, [rawPoints, tableStartIdx, tablePageSize, openTerrainTrim, siteCalibration, rainCalibrationTrim]);
+
+  const formatTableDate = (ms: number): string => {
+    const dt = new Date(ms);
+    if (stationConnection.timezoneId) {
+      try {
+        return new Intl.DateTimeFormat('en-US', {
+          timeZone: stationConnection.timezoneId,
+          month: 'short',
+          day: 'numeric',
+        }).format(dt);
+      } catch {
+        // Fallback below
+      }
+    }
+    return dt.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  };
 
   const handleApplyCustom = () => {
     setRangeValidationError(null);
@@ -555,6 +617,221 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
         metric={WindRoseMetric.GUST}
         isLoading={isLoading}
       />
+
+      {/* Restored Historical Observations & Rain Comparison Table */}
+      <div className="rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-sky-500/12 border border-sky-500/25 flex items-center justify-center shrink-0 mt-0.5">
+              <Table2 className="w-4 h-4 text-sky-500" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Historical Observations &amp; Rain Comparison
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {tableTotalRows > 0
+                  ? `Showing ${(tableStartIdx + 1).toLocaleString()}–${Math.min(
+                      tableStartIdx + tablePageSize,
+                      tableTotalRows
+                    ).toLocaleString()} of ${tableTotalRows.toLocaleString()} observations (${rangeDisplayLabel} · newest first)`
+                  : `Active timeframe: ${rangeDisplayLabel}`}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+              <span>Rows</span>
+              <select
+                value={tablePageSize}
+                onChange={(e) => setTablePageSize(Number(e.target.value))}
+                aria-label="Rows per page"
+                className="rounded-lg bg-[#F4F6FA] dark:bg-[#0B0F17] border border-[#DCE3EE] dark:border-[#1E293B] px-2 py-1 text-xs font-mono-tabular text-slate-800 dark:text-slate-100 cursor-pointer"
+              >
+                <option value={25}>25</option>
+                <option value={50}>50</option>
+                <option value={100}>100</option>
+              </select>
+            </label>
+
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={rawPoints.length === 0 || isLoading}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-slate-900 text-white dark:bg-sky-400 dark:text-slate-950 hover:opacity-90 disabled:opacity-45 transition-opacity whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export CSV
+            </button>
+          </div>
+        </div>
+
+        {isLoading && paginatedTableRows.length === 0 ? (
+          <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/65 border border-[#E6ECF5] dark:border-[#1E293B] px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+            Loading historical observations for {rangeDisplayLabel}…
+          </div>
+        ) : paginatedTableRows.length === 0 ? (
+          <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/65 border border-[#E6ECF5] dark:border-[#1E293B] px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+            {isConfigured
+              ? 'No observations available in the selected timeframe.'
+              : 'Connect your Tempest station in Settings to populate historical observations.'}
+          </div>
+        ) : (
+          <>
+            <div className="overflow-x-auto rounded-xl border border-[#E6ECF5] dark:border-[#1E293B]">
+              <div className="max-h-[480px] overflow-y-auto">
+                <table className="min-w-[820px] w-full border-collapse text-left">
+                  <thead className="sticky top-0 z-10 bg-[#F4F6FA] dark:bg-[#0B0F17] border-b border-[#E6ECF5] dark:border-[#1E293B]">
+                    <tr className="text-[10.5px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Timestamp</th>
+                      <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Direction</th>
+                      <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                        Raw Avg
+                      </th>
+                      <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                        10m Open Avg
+                      </th>
+                      <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                        Raw Gust
+                      </th>
+                      <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                        10m Open Gust
+                      </th>
+                      <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                        Sea-Level Pressure
+                      </th>
+                      <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                        Raw Rain
+                      </th>
+                      <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                        Calibrated Rain
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E6ECF5] dark:divide-[#1E293B] bg-white dark:bg-[#111827] text-xs font-mono-tabular">
+                    {paginatedTableRows.map((row) => {
+                      const hasRain = row.rawRainIn > 0.0001 || row.calibratedRainIn > 0.0001;
+                      return (
+                        <tr
+                          key={row.timestampMs}
+                          className="hover:bg-[#F8FAFC] dark:hover:bg-[#0B0F17]/50 transition-colors"
+                        >
+                          <td className="px-3 py-2 text-slate-800 dark:text-slate-100 whitespace-nowrap">
+                            <span className="text-slate-400 dark:text-slate-500 mr-1.5">
+                              {formatTableDate(row.timestampMs)}
+                            </span>
+                            <span>{formatTimeHMS(row.timestampMs, stationConnection.timezoneId)}</span>
+                          </td>
+                          <td className="px-3 py-2 text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                            <span className="font-semibold">
+                              {degreesToCardinal(row.directionDeg)}
+                            </span>
+                            <span className="text-slate-400 dark:text-slate-500">
+                              {' '}
+                              ({Math.round(row.directionDeg)}°)
+                            </span>
+                          </td>
+                          <td className="px-3 py-2 text-right text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                            {formatWindValue(row.rawAvgMph, windUnit)}{' '}
+                            <span className="text-[10px] text-slate-400">{uLabel}</span>
+                          </td>
+                          <td className="px-3 py-2 text-right text-sky-600 dark:text-sky-400 font-semibold whitespace-nowrap">
+                            {formatWindValue(row.openAvgMph, windUnit)}{' '}
+                            <span className="text-[10px] opacity-80">{uLabel}</span>
+                          </td>
+                          <td className="px-3 py-2 text-right text-amber-600 dark:text-amber-400 font-semibold whitespace-nowrap">
+                            {formatWindValue(row.rawGustMph, windUnit)}{' '}
+                            <span className="text-[10px] opacity-80">{uLabel}</span>
+                          </td>
+                          <td className="px-3 py-2 text-right text-amber-700 dark:text-amber-300 font-bold whitespace-nowrap">
+                            {formatWindValue(row.openGustMph, windUnit)}{' '}
+                            <span className="text-[10px] opacity-80">{uLabel}</span>
+                          </td>
+                          <td className="px-3 py-2 text-right text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                            {row.seaLevelPressureInHg != null
+                              ? `${row.seaLevelPressureInHg.toFixed(2)} inHg`
+                              : '--'}
+                          </td>
+                          <td
+                            className={`px-3 py-2 text-right whitespace-nowrap ${
+                              hasRain
+                                ? 'text-sky-600 dark:text-sky-400 font-semibold'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            {row.rawRainIn > 0 && row.rawRainIn < 0.01
+                              ? `${row.rawRainIn.toFixed(3)} in`
+                              : `${row.rawRainIn.toFixed(2)} in`}
+                          </td>
+                          <td
+                            className={`px-3 py-2 text-right whitespace-nowrap ${
+                              hasRain
+                                ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            {row.calibratedRainIn > 0 && row.calibratedRainIn < 0.01
+                              ? `${row.calibratedRainIn.toFixed(3)} in`
+                              : `${row.calibratedRainIn.toFixed(2)} in`}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Pagination Footer */}
+            {tableTotalPages > 1 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                <span className="font-mono-tabular text-[11px] text-slate-500 dark:text-slate-400">
+                  Page {safeTablePage} of {tableTotalPages}
+                </span>
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setTablePage(1)}
+                    disabled={safeTablePage <= 1}
+                    className="px-2.5 py-1 rounded-lg bg-[#F4F6FA] dark:bg-[#0B0F17] border border-[#DCE3EE] dark:border-[#1E293B] text-slate-700 dark:text-slate-200 hover:border-sky-500 disabled:opacity-40 cursor-pointer"
+                  >
+                    First
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTablePage((p) => Math.max(1, p - 1))}
+                    disabled={safeTablePage <= 1}
+                    aria-label="Previous page"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F4F6FA] dark:bg-[#0B0F17] border border-[#DCE3EE] dark:border-[#1E293B] text-slate-700 dark:text-slate-200 hover:border-sky-500 disabled:opacity-40 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    Prev
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTablePage((p) => Math.min(tableTotalPages, p + 1))}
+                    disabled={safeTablePage >= tableTotalPages}
+                    aria-label="Next page"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F4F6FA] dark:bg-[#0B0F17] border border-[#DCE3EE] dark:border-[#1E293B] text-slate-700 dark:text-slate-200 hover:border-sky-500 disabled:opacity-40 cursor-pointer"
+                  >
+                    Next
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTablePage(tableTotalPages)}
+                    disabled={safeTablePage >= tableTotalPages}
+                    className="px-2.5 py-1 rounded-lg bg-[#F4F6FA] dark:bg-[#0B0F17] border border-[#DCE3EE] dark:border-[#1E293B] text-slate-700 dark:text-slate-200 hover:border-sky-500 disabled:opacity-40 cursor-pointer"
+                  >
+                    Last
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 };

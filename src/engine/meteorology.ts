@@ -10,6 +10,7 @@ import {
   EMPTY_GUSTY_CONDITIONS,
   EMPTY_SQUALL_LINE,
   EMPTY_STORM_LIFECYCLE,
+  EMPTY_WMO_PRESSURE_TENDENCY,
   FeelsLikeMode,
   FrontalBoundaryAnalysis,
   FrontalRegime,
@@ -19,6 +20,7 @@ import {
   PrecipitationPhase,
   PrecipitationPhaseAnalysis,
   RapidWindGustSpike,
+  Rolling1hPeakGustSummary,
   SiteCalibrationConfig,
   SkyCoverEstimate,
   SquallLineAnalysis,
@@ -33,6 +35,7 @@ import {
   ThermalComfortIndex,
   ThermalComfortMode,
   ValleyColdPoolStage,
+  WmoPressureTendency,
 } from './types';
 import { calibrateRainIncrementBase, estimateOpenTerrainWind } from './calibration';
 import { celsiusToFahrenheit, clamp, degreesToCardinal, fahrenheitToCelsius } from './units';
@@ -380,7 +383,9 @@ export function formatPrecipTypeBannerLabel(phaseAnalysis: PrecipitationPhaseAna
     case PrecipitationPhase.RAIN:
       return 'Rain';
     case PrecipitationPhase.COLD_RAIN:
-      return 'Cold Rain';
+      return phaseAnalysis.label === 'Cold Rain / Brief Graupel'
+        ? 'Cold Rain / Brief Graupel'
+        : 'Cold Rain';
     case PrecipitationPhase.WINTRY_MIX:
       return 'Wintry Mix';
     case PrecipitationPhase.SLEET:
@@ -1517,10 +1522,12 @@ export function classifyPrecipitationPhase(params: {
   rainAccum12HrIn: number;
   rawAvgWindMph: number;
   est10mAvgWindMph?: number;
+  peakGustMph?: number;
   isHapticPrecipOnsetActive: boolean;
   isDewPointSpreadNarrowing: boolean;
   isValleyColdPool: boolean;
   isColdAirAdvection?: boolean;
+  squallLineActive?: boolean;
   frontalBoundary?: FrontalBoundaryAnalysis;
   windDirectionDeg: number;
   pressureDelta3HrInHg: number;
@@ -1540,10 +1547,12 @@ export function classifyPrecipitationPhase(params: {
     rainAccum12HrIn,
     rawAvgWindMph,
     est10mAvgWindMph,
+    peakGustMph = 0,
     isHapticPrecipOnsetActive,
     isDewPointSpreadNarrowing,
     isValleyColdPool,
     isColdAirAdvection = false,
+    squallLineActive = false,
     frontalBoundary,
     windDirectionDeg,
     pressureDelta3HrInHg,
@@ -1725,6 +1734,21 @@ export function classifyPrecipitationPhase(params: {
     ? wetBulbTempF - basin.basinCoolingOffsetF * 0.25
     : wetBulbTempF;
 
+  // Post-Frontal Graupel / Trace Frozen Mix signature (36.0°F–40.5°F, Wet Bulb <= 37.5°F)
+  const effectiveGustMph = Math.max(peakGustMph, rawAvgWindMph);
+  const hasPostFrontalColdAirAloft =
+    isColdAirAdvection ||
+    frontalBoundary?.regime === FrontalRegime.COLD_FRONT ||
+    frontalBoundary?.regime === FrontalRegime.OCCLUDED_FRONT ||
+    squallLineActive ||
+    (effectiveGustMph >= 12.0 && cloudBaseFt < 1500);
+
+  const isPostFrontalGraupelRisk =
+    airTempF >= 36.0 &&
+    airTempF <= 40.5 &&
+    wetBulbTempF <= 37.5 &&
+    hasPostFrontalColdAirAloft;
+
   let potentialPhaseLabel = 'Pure Rain';
   let isWintryPotential = false;
   let isFreezingPotential = false;
@@ -1745,6 +1769,10 @@ export function classifyPrecipitationPhase(params: {
     potentialPhaseLabel = 'Wintry Mix / Sleet Risk';
     isWintryPotential = true;
     isFreezingPotential = phaseAirTempF <= 33.2;
+  } else if (isPostFrontalGraupelRisk) {
+    potentialPhaseLabel = 'Cold Rain / Graupel Mix';
+    isWintryPotential = false;
+    isFreezingPotential = false;
   } else if (airTempF <= 40.5 && wetBulbTempF <= 36.5) {
     potentialPhaseLabel = 'Cold Rain';
     isWintryPotential = false;
@@ -1777,7 +1805,10 @@ export function classifyPrecipitationPhase(params: {
       sentences.push(
         `Marginal wintry profile (Air ${airTempF.toFixed(1)}°F, Wet Bulb ${wetBulbTempF.toFixed(1)}°F). Evaporative cooling potential (ΔT ${deltaTF.toFixed(1)}°F) can pull near-surface temperatures toward freezing during heavier bursts.`
       );
-    } else if (potentialPhaseLabel === 'Cold Rain') {
+    } else if (
+      potentialPhaseLabel === 'Cold Rain / Graupel Mix' ||
+      potentialPhaseLabel === 'Cold Rain'
+    ) {
       sentences.push(
         `Chilly liquid boundary layer (Air ${airTempF.toFixed(1)}°F, Wet Bulb ${wetBulbTempF.toFixed(1)}°F, ΔT ${deltaTF.toFixed(1)}°F). Cold rain remains favored unless stronger evaporative or nocturnal cooling develops.`
       );
@@ -1812,6 +1843,12 @@ export function classifyPrecipitationPhase(params: {
     } else if (fogRisk) {
       sentences.push(
         `Narrow dew point spread (${spreadF.toFixed(1)}°F, LCL Est. ${cloudBaseFt.toLocaleString()} ft) favors shallow radiation fog.`
+      );
+    }
+
+    if (isPostFrontalGraupelRisk) {
+      sentences.push(
+        'Steep post-frontal cold air aloft may mix brief graupel / ice pellets (5–10%) in passing showers.'
       );
     }
 
@@ -1958,13 +1995,17 @@ export function classifyPrecipitationPhase(params: {
   }
 
   if (airTempF <= 41.0) {
+    const isActiveLightGraupel =
+      isPostFrontalGraupelRisk && (rainRateInHr <= 0.15 || isHapticPrecipOnsetActive);
     return {
       ...baseFields,
       activePhase: PrecipitationPhase.COLD_RAIN,
-      label: 'Cold Rain',
-      shortLabel: 'COLD RAIN',
+      label: isActiveLightGraupel ? 'Cold Rain / Brief Graupel' : 'Cold Rain',
+      shortLabel: isActiveLightGraupel ? 'COLD RAIN / GRAUPEL' : 'COLD RAIN',
       surfaceHazard,
-      rationale: `Saturated / evaporative cooling with chilly liquid rain (Air ${airTempF.toFixed(1)}°F · Wet-Bulb ${wetBulbTempF.toFixed(1)}°F)`,
+      rationale: isActiveLightGraupel
+        ? `Post-frontal cold air aloft with chilly light showers (Air ${airTempF.toFixed(1)}°F · Wet-Bulb ${wetBulbTempF.toFixed(1)}°F) — brief graupel / ice pellets possible`
+        : `Saturated / evaporative cooling with chilly liquid rain (Air ${airTempF.toFixed(1)}°F · Wet-Bulb ${wetBulbTempF.toFixed(1)}°F)`,
     };
   }
 
@@ -2059,6 +2100,233 @@ export function stormIntervalHours(interval: StormInterval): number {
     case StormInterval.TWENTY_FOUR_HOURS:
       return 24;
   }
+}
+
+/**
+ * WMO SYNOP Code Table 0200 (Characteristic of barometric tendency over past 3 hours).
+ */
+export function classifyWmoPressureTendency(
+  allObservations24h: StormObservation[],
+  pressureDelta3HrInHg: number,
+  pressureDelta1HrInHg: number,
+  refTimeMs: number
+): WmoPressureTendency {
+  const valid = allObservations24h.filter((o) => o.pressureInHg > 20);
+  if (valid.length < 3) {
+    return EMPTY_WMO_PRESSURE_TENDENCY;
+  }
+
+  const latest = valid[valid.length - 1];
+  const obs3h = valid.find((o) => o.timestampMs >= refTimeMs - 3 * 3600_000 - 15 * 60_000);
+  const obsMid = valid.find((o) => o.timestampMs >= refTimeMs - 1.5 * 3600_000 - 15 * 60_000);
+
+  if (!obs3h || !obsMid || latest.timestampMs - obs3h.timestampMs < 45 * 60_000) {
+    return {
+      code: 4,
+      label: 'WMO 4 · Steady',
+      shortLabel: 'Steady',
+      detail: 'Building 3-hour barometric baseline',
+    };
+  }
+
+  const d1 = obsMid.pressureInHg - obs3h.pressureInHg;
+  const d2 = latest.pressureInHg - obsMid.pressureInHg;
+  const eps = 0.015;
+
+  if (pressureDelta3HrInHg >= eps) {
+    if (d1 < -eps && d2 > eps) {
+      return {
+        code: 0,
+        label: 'WMO 0 · Falling then rising',
+        shortLabel: 'Fall → Rise',
+        detail: 'Trough passage with post-frontal pressure recovery',
+      };
+    }
+    if (d1 > eps && Math.abs(d2) <= eps) {
+      return {
+        code: 1,
+        label: 'WMO 1 · Rising then steady',
+        shortLabel: 'Rise → Steady',
+        detail: 'High-pressure ridge building and leveling off',
+      };
+    }
+    if (d2 > d1 + eps || pressureDelta1HrInHg >= 0.03) {
+      return {
+        code: 3,
+        label: 'WMO 3 · Rising more rapidly',
+        shortLabel: 'Rapid Rise',
+        detail: 'Accelerating barometric climb behind departing system',
+      };
+    }
+    return {
+      code: 2,
+      label: 'WMO 2 · Rising steadily',
+      shortLabel: 'Steady Rise',
+      detail: 'Consistent barometric rise over the past 3 hours',
+    };
+  }
+
+  if (pressureDelta3HrInHg <= -eps) {
+    if (d1 > eps && d2 < -eps) {
+      return {
+        code: 5,
+        label: 'WMO 5 · Rising then falling',
+        shortLabel: 'Rise → Fall',
+        detail: 'Ridge cresting as incoming low-pressure wave arrives',
+      };
+    }
+    if (d1 < -eps && Math.abs(d2) <= eps) {
+      return {
+        code: 6,
+        label: 'WMO 6 · Falling then steady',
+        shortLabel: 'Fall → Steady',
+        detail: 'Barometric drop leveling near trough axis',
+      };
+    }
+    if (d2 < d1 - eps || pressureDelta1HrInHg <= -0.03) {
+      return {
+        code: 8,
+        label: 'WMO 8 · Falling more rapidly',
+        shortLabel: 'Rapid Fall',
+        detail: 'Accelerating cyclonic drop — intensifying gradient',
+      };
+    }
+    return {
+      code: 7,
+      label: 'WMO 7 · Falling steadily',
+      shortLabel: 'Steady Fall',
+      detail: 'Consistent pre-frontal barometric descent over 3 hours',
+    };
+  }
+
+  if (d1 > eps && d2 < -eps) {
+    return {
+      code: 5,
+      label: 'WMO 5 · Rising then falling',
+      shortLabel: 'Rise → Fall',
+      detail: 'Subtle ridge peak transitioning to gentle fall',
+    };
+  }
+  if (d1 < -eps && d2 > eps) {
+    return {
+      code: 0,
+      label: 'WMO 0 · Falling then rising',
+      shortLabel: 'Fall → Rise',
+      detail: 'Shallow trough minimum rebounding slightly',
+    };
+  }
+
+  return {
+    code: 4,
+    label: 'WMO 4 · Steady',
+    shortLabel: 'Steady',
+    detail: 'Minimal barometric change over the past 3 hours',
+  };
+}
+
+/**
+ * Shared 1-hour rolling peak gust computation used by both Dashboard -> Est. Open-Terrain Wind (10m)
+ * and Storm Center (1h) so 10m Peak Gust matches identically across both tabs.
+ */
+export function computeRolling1hPeakGust(params: {
+  allObservations24h: StormObservation[];
+  rapidWindSpikes?: RapidWindGustSpike[];
+  siteCalibration?: SiteCalibrationConfig;
+  openTerrainTrim?: number;
+  nowMs?: number;
+}): Rolling1hPeakGustSummary {
+  const {
+    allObservations24h,
+    rapidWindSpikes = [],
+    siteCalibration = DEFAULT_SITE_CALIBRATION,
+    openTerrainTrim = 1.0,
+    nowMs = Date.now(),
+  } = params;
+
+  const cutoffMs = nowMs - 3600_000;
+  const obs1h = allObservations24h.filter((o) => o.timestampMs >= cutoffMs);
+
+  let rawPeakGustMph = 0;
+  let rawPeakDirectionDeg = 0;
+  let rawPeakTimestampMs: number | null = null;
+  let est10mPeakGustMph = 0;
+  let est10mPeakDirectionDeg = 0;
+  let est10mPeakTimestampMs: number | null = null;
+  let rawGustForEstPeakMph = 0;
+
+  for (const o of obs1h) {
+    if (
+      o.gustMph > rawPeakGustMph ||
+      (rawPeakTimestampMs === null && o.gustMph >= rawPeakGustMph)
+    ) {
+      rawPeakGustMph = o.gustMph;
+      rawPeakDirectionDeg = o.directionDeg;
+      rawPeakTimestampMs = o.timestampMs;
+    }
+    const est = estimateOpenTerrainWind(
+      o.avgMph,
+      o.gustMph,
+      o.directionDeg,
+      openTerrainTrim,
+      siteCalibration,
+      true
+    );
+    if (
+      est.estPeakGustMph > est10mPeakGustMph ||
+      (est10mPeakTimestampMs === null && est.estPeakGustMph >= est10mPeakGustMph)
+    ) {
+      est10mPeakGustMph = est.estPeakGustMph;
+      est10mPeakDirectionDeg = o.directionDeg;
+      est10mPeakTimestampMs = o.timestampMs;
+      rawGustForEstPeakMph = o.gustMph;
+    }
+  }
+
+  let spikeCount = 0;
+  for (const spike of rapidWindSpikes) {
+    if (spike.timestampMs < cutoffMs) continue;
+    spikeCount++;
+    if (
+      spike.gustMph > rawPeakGustMph ||
+      (Math.abs(spike.gustMph - rawPeakGustMph) < 0.05 &&
+        rawPeakTimestampMs != null &&
+        Math.abs(spike.timestampMs - rawPeakTimestampMs) <= 65_000)
+    ) {
+      rawPeakGustMph = spike.gustMph;
+      rawPeakDirectionDeg = spike.directionDeg;
+      rawPeakTimestampMs = spike.timestampMs;
+    }
+    const est = estimateOpenTerrainWind(
+      spike.avgMph,
+      spike.gustMph,
+      spike.directionDeg,
+      openTerrainTrim,
+      siteCalibration,
+      true
+    );
+    if (
+      est.estPeakGustMph > est10mPeakGustMph ||
+      (Math.abs(est.estPeakGustMph - est10mPeakGustMph) < 0.05 &&
+        est10mPeakTimestampMs != null &&
+        Math.abs(spike.timestampMs - est10mPeakTimestampMs) <= 65_000)
+    ) {
+      est10mPeakGustMph = est.estPeakGustMph;
+      est10mPeakDirectionDeg = spike.directionDeg;
+      est10mPeakTimestampMs = spike.timestampMs;
+      rawGustForEstPeakMph = spike.gustMph;
+    }
+  }
+
+  return {
+    rawPeakGustMph,
+    rawPeakDirectionDeg,
+    rawPeakTimestampMs,
+    est10mPeakGustMph,
+    est10mPeakDirectionDeg,
+    est10mPeakTimestampMs,
+    rawGustForEstPeakMph,
+    sampleCount: obs1h.length + spikeCount,
+  };
 }
 
 export function buildStormSummary(params: {
@@ -2219,13 +2487,30 @@ export function buildStormSummary(params: {
   }
   const totalStrikes = Math.max(lightningStrikeCount, mergedStrikes.length);
 
-  const rainAccum12HrIn = obs12h.reduce((acc, o) => acc + o.rainIntervalIn, 0);
+  const obs1h = allObservations24h.filter((o) => o.timestampMs >= nowMs - 3600_000);
+  const obs3h = allObservations24h.filter((o) => o.timestampMs >= nowMs - 3 * 3600_000);
+  const obs6h = allObservations24h.filter((o) => o.timestampMs >= nowMs - 6 * 3600_000);
+
+  const rainAccum1HrIn = obs1h.reduce((acc, o) => acc + o.rainIntervalIn, 0);
   const rainAccum2HrIn = allObservations24h
     .filter((o) => o.timestampMs >= nowMs - 2 * 3600_000)
     .reduce((acc, o) => acc + o.rainIntervalIn, 0);
-  const rainAccum1HrIn = allObservations24h
-    .filter((o) => o.timestampMs >= nowMs - 3600_000)
-    .reduce((acc, o) => acc + o.rainIntervalIn, 0);
+  const rainAccum3HrIn = obs3h.reduce((acc, o) => acc + o.rainIntervalIn, 0);
+  const rainAccum6HrIn = obs6h.reduce((acc, o) => acc + o.rainIntervalIn, 0);
+  const rainAccum12HrIn = obs12h.reduce((acc, o) => acc + o.rainIntervalIn, 0);
+
+  const calibratedRainAccum1HrBaseIn = obs1h.reduce(
+    (acc, o) => acc + calibrateRainIncrementBase(o.rainIntervalIn, o.rainRateInHr),
+    0
+  );
+  const calibratedRainAccum3HrBaseIn = obs3h.reduce(
+    (acc, o) => acc + calibrateRainIncrementBase(o.rainIntervalIn, o.rainRateInHr),
+    0
+  );
+  const calibratedRainAccum6HrBaseIn = obs6h.reduce(
+    (acc, o) => acc + calibrateRainIncrementBase(o.rainIntervalIn, o.rainRateInHr),
+    0
+  );
   const latest = filtered[filtered.length - 1] ?? allObservations24h[allObservations24h.length - 1];
   const earliest = filtered[0];
 
@@ -2435,6 +2720,13 @@ export function buildStormSummary(params: {
       frontalBoundary.regime === FrontalRegime.DRY_FRONT) &&
       tempDeltaF <= -3.0);
 
+  const wmoPressureTendency = classifyWmoPressureTendency(
+    allObservations24h,
+    pressureDelta3HrInHg,
+    pressureDelta1HrInHg,
+    refTimeMs
+  );
+
   return {
     interval,
     windPoints,
@@ -2448,12 +2740,19 @@ export function buildStormSummary(params: {
     avgWindMph: filtered.length > 0 ? sumAvg / filtered.length : 0,
     liveRainRateInHr,
     rainAccumIn,
+    rainAccum1HrIn,
     rainAccum2HrIn,
+    rainAccum3HrIn,
+    rainAccum6HrIn,
     rainAccum12HrIn,
     calibratedRainAccumBaseIn,
+    calibratedRainAccum1HrBaseIn,
+    calibratedRainAccum3HrBaseIn,
+    calibratedRainAccum6HrBaseIn,
     pressureDelta1HrInHg,
     pressureDelta3HrInHg,
     pressureDelta30mInHg: squallLine.pressureDelta30mInHg,
+    wmoPressureTendency,
     tempDeltaF,
     tempDelta30mF: squallLine.tempDelta30mF,
     tempDelta3HrF,

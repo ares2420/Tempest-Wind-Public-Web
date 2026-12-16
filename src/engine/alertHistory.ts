@@ -29,12 +29,18 @@ import { sanitizeAlertMessage } from '../services/storage';
 export const ALERT_DEDUP_COOLDOWN_MS = 60 * 60_000; // Strict 60-minute deduplication per event type
 export const MAX_PERSISTED_ALERTS = 200;
 
-function formatPrecipLabel(phase: PrecipitationPhase, potentialLabel: string): string {
+function formatPrecipLabel(
+  phase: PrecipitationPhase,
+  phaseLabel: string,
+  potentialLabel: string
+): string {
   switch (phase) {
     case PrecipitationPhase.RAIN:
       return 'Rain';
     case PrecipitationPhase.COLD_RAIN:
-      return 'Cold Rain';
+      return phaseLabel === 'Cold Rain / Brief Graupel'
+        ? 'Cold Rain / Brief Graupel'
+        : 'Cold Rain';
     case PrecipitationPhase.WINTRY_MIX:
       return 'Wintry Mix';
     case PrecipitationPhase.SLEET:
@@ -287,6 +293,9 @@ export function scanHistoricalAlertsFromObservations(
         isActiveHapticRain: isRainingNow,
       });
 
+      const isColdAirAdvection =
+        tempDelta3h <= -4.0 && obs.avgMph >= 8.0 && pDelta3h >= 0.03;
+
       const phase = classifyPrecipitationPhase({
         airTempF,
         wetBulbTempF,
@@ -302,9 +311,11 @@ export function scanHistoricalAlertsFromObservations(
         rainAccum12HrIn: rainSum12h,
         rawAvgWindMph: obs.avgMph,
         est10mAvgWindMph: estOpen.estSustainedMph,
+        peakGustMph: Math.max(obs.gustMph, estOpen.estPeakGustMph),
         isHapticPrecipOnsetActive: isRainingNow,
         isDewPointSpreadNarrowing: spreadF <= 6.0 && dpDelta1h >= 1.5,
         isValleyColdPool: vcpEval.stage !== 'INACTIVE',
+        isColdAirAdvection,
         windDirectionDeg: obs.directionDeg,
         pressureDelta3HrInHg: pDelta3h,
         pressureDelta1HrInHg: pDelta1h,
@@ -322,7 +333,7 @@ export function scanHistoricalAlertsFromObservations(
           ts
         );
       } else if (isRainingNow) {
-        const pLabel = formatPrecipLabel(phase.activePhase, phase.potentialPhaseLabel);
+        const pLabel = formatPrecipLabel(phase.activePhase, phase.label, phase.potentialPhaseLabel);
         emitEvent(
           'active_precipitation',
           'info',

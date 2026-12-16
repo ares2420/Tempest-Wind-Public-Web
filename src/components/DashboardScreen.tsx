@@ -19,6 +19,7 @@ import {
   HistoryPoint,
   LiveWindTick,
   PrecipitationPhase,
+  Rolling1hPeakGustSummary,
   RollingWindWindow,
   STATION_UNCONFIGURED_PLACEHOLDER,
   StormTelemetrySummary,
@@ -75,6 +76,7 @@ interface DashboardScreenProps {
   preferences: TempestPreferences;
   telemetry: WindTelemetry;
   liveTick: LiveWindTick;
+  rolling1hPeak: Rolling1hPeakGustSummary;
   recentSamples: WindSample[];
   stormSummary: StormTelemetrySummary;
   streamStatus: StreamStatus;
@@ -112,6 +114,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   preferences,
   telemetry,
   liveTick,
+  rolling1hPeak,
   recentSamples,
   stormSummary,
   streamStatus,
@@ -230,10 +233,16 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         rainAccum12HrIn: dashboardRain12HrIn,
         rawAvgWindMph: telemetry.windAvg1mMph,
         est10mAvgWindMph: estOpenSustainedMph,
+        peakGustMph: Math.max(
+          telemetry.windGustMph,
+          liveTick.gustMph,
+          stormSummary.committedPeakGustMph
+        ),
         isHapticPrecipOnsetActive: stormSummary.isHapticPrecipOnsetActive,
         isDewPointSpreadNarrowing: stormSummary.isDewPointSpreadNarrowing,
         isValleyColdPool: stormSummary.isValleyColdPool,
         isColdAirAdvection: stormSummary.isColdAirAdvection,
+        squallLineActive: stormSummary.squallLine.active,
         frontalBoundary: stormSummary.frontalBoundary,
         windDirectionDeg: activeWindDirDeg,
         pressureDelta3HrInHg: stormSummary.pressureDelta3HrInHg,
@@ -243,6 +252,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       }),
     [
       telemetry,
+      liveTick.gustMph,
       activeWindDirDeg,
       estOpenSustainedMph,
       skyCover,
@@ -412,18 +422,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Crisp Editorial Top Header matching DashboardScreen.kt */}
+      {/* Crisp Editorial Top Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
           Live Wind Telemetry
         </h1>
-        <button
-          type="button"
-          onClick={onOpenHistory}
-          className="px-4 py-2.5 rounded-full text-xs sm:text-sm font-semibold bg-slate-900 text-slate-50 dark:bg-slate-50 dark:text-[#0B0F17] hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          Open Historical Charts
-        </button>
       </div>
 
       {/* Browser Live Stream & Alert Notifications Strip (Web replacement of 4x1 Widget Sync Pill) */}
@@ -601,6 +604,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           {/* Open-Terrain 10m Wind Card */}
           <OpenTerrainWindCard
             liveTick={liveTick}
+            rolling1hPeak={rolling1hPeak}
             unit={windUnit}
             openTerrainTrim={openTerrainTrim}
             thresholdMph={gustThresholdMph}

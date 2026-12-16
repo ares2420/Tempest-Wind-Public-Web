@@ -33,6 +33,7 @@ import {
   calculateThermalComfortIndex,
   calculateWetBulbTempF,
   classifyPrecipitationPhase,
+  computeRolling1hPeakGust,
   computeTaperedValleyFeelsLikeOffsetF,
   computeWindDistribution,
   estimateSkyCover,
@@ -111,7 +112,7 @@ export default function App() {
   const [dashboardRoseWindow, setDashboardRoseWindow] = useState<RollingWindWindow>(
     RollingWindWindow.ONE_HOUR
   );
-  const [stormInterval, setStormInterval] = useState<StormInterval>(StormInterval.TWELVE_HOURS);
+  const [stormInterval, setStormInterval] = useState<StormInterval>(StormInterval.ONE_HOUR);
 
   // Historical Charts state
   const [historyRange, setHistoryRange] = useState<HistoryRange>(HistoryRange.HOURS_24);
@@ -1053,6 +1054,19 @@ export default function App() {
     ]
   );
 
+  // Shared 1-hour rolling peak gust used by Dashboard -> Est. Open-Terrain Wind (10m)
+  // so 10m Peak Gust matches Storm Center (1h) identically.
+  const rolling1hPeak = useMemo(
+    () =>
+      computeRolling1hPeakGust({
+        allObservations24h: observations24h,
+        rapidWindSpikes,
+        siteCalibration: preferences.siteCalibration,
+        openTerrainTrim: preferences.openTerrainTrim,
+      }),
+    [observations24h, rapidWindSpikes, preferences.siteCalibration, preferences.openTerrainTrim]
+  );
+
   const isPressureFallWatchActive =
     stormSummary.stormLifecycle.stage === StormSystemLifecycleStage.APPROACHING_SYSTEM ||
     stormSummary.stormLifecycle.stage === StormSystemLifecycleStage.ACTIVE_SYSTEM_BREAK;
@@ -1121,10 +1135,16 @@ export default function App() {
         rainAccum12HrIn: pinnedRain12HrIn,
         rawAvgWindMph: telemetry.windAvg1mMph,
         est10mAvgWindMph: pinnedEst10mAvgMph,
+        peakGustMph: Math.max(
+          telemetry.windGustMph,
+          liveTick.gustMph,
+          stormSummary.committedPeakGustMph
+        ),
         isHapticPrecipOnsetActive: stormSummary.isHapticPrecipOnsetActive,
         isDewPointSpreadNarrowing: stormSummary.isDewPointSpreadNarrowing,
         isValleyColdPool: stormSummary.isValleyColdPool,
         isColdAirAdvection: stormSummary.isColdAirAdvection,
+        squallLineActive: stormSummary.squallLine.active,
         frontalBoundary: stormSummary.frontalBoundary,
         windDirectionDeg:
           liveTick.lastUpdatedMs > 0 ? liveTick.directionDeg : telemetry.windDirectionDeg,
@@ -1137,6 +1157,7 @@ export default function App() {
       telemetry,
       liveTick.lastUpdatedMs,
       liveTick.directionDeg,
+      liveTick.gustMph,
       stormSummary,
       pinnedRain12HrIn,
       pinnedEst10mAvgMph,
@@ -1442,9 +1463,9 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F4F6FA] dark:bg-[#0B0F17] text-[#0F172A] dark:text-[#F8FAFC] transition-colors">
-      {/* Strict 3-Zone Top Navigation Bar */}
-      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0B0F17]/95 backdrop-blur-sm border-b border-[#DCE3EE] dark:border-[#1E293B]">
-        <div className="max-w-[1100px] mx-auto px-4 h-14 flex items-center justify-between gap-8">
+      {/* Strict 3-Zone Top Navigation Bar (100% viewport width) */}
+      <header className="sticky top-0 z-30 w-full bg-white/95 dark:bg-[#0B0F17]/95 backdrop-blur-sm border-b border-[#DCE3EE] dark:border-[#1E293B]">
+        <div className="w-full max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-8">
           {/* Zone 1: Single-line Brand Wordmark */}
           <button
             type="button"
@@ -1549,8 +1570,8 @@ export default function App() {
         )}
       </header>
 
-      {/* Main Content Container */}
-      <main className="flex-1 w-full max-w-[1100px] mx-auto px-4 py-4 sm:py-5">
+      {/* Adaptive Main Content Container (centered max-w-[1440px] across Phone, Tablet, HD, 2K & 4K) */}
+      <main className="flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-5">
         {/* Dismissible In-App Alert Banner Stack */}
         {alerts.length > 0 && (
           <div className="space-y-2 mb-4" role="region" aria-label="Active weather alerts">
@@ -1598,6 +1619,7 @@ export default function App() {
             preferences={preferences}
             telemetry={telemetry}
             liveTick={liveTick}
+            rolling1hPeak={rolling1hPeak}
             recentSamples={recentSamples}
             stormSummary={stormSummary}
             streamStatus={streamStatus}
