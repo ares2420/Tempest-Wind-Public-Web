@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Calendar,
+  Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Download,
   Droplets,
   RefreshCw,
@@ -11,6 +14,7 @@ import {
 import {
   HistoryPoint,
   HistoryRange,
+  RapidWindGustSpike,
   TempestPreferences,
   WindRoseMetric,
   WindUnit,
@@ -44,6 +48,7 @@ interface HistoryScreenProps {
   customEndMs: number;
   chartPoints: HistoryPoint[];
   rawPoints: HistoryPoint[];
+  rapidWindSpikes?: RapidWindGustSpike[];
   isLoading: boolean;
   error: string | null;
   onSelectRange: (range: HistoryRange) => void;
@@ -106,6 +111,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
   customEndMs,
   chartPoints,
   rawPoints,
+  rapidWindSpikes = [],
   isLoading,
   error,
   onSelectRange,
@@ -121,6 +127,10 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
   const [windPageSize, setWindPageSize] = useState<number>(50);
   const [rainPage, setRainPage] = useState(1);
   const [rainPageSize, setRainPageSize] = useState<number>(50);
+  const [showGustLog, setShowGustLog] = useState(false);
+  const [gustThresholdSource, setGustThresholdSource] = useState<'raw' | '10m'>('raw');
+  const [gustGroupInterval, setGustGroupInterval] = useState<'1m' | '5m' | '15m'>('1m');
+  const [nwsCopied, setNwsCopied] = useState(false);
   const [startInput, setStartInput] = useState<string>(() =>
     toLocalDateTimeInputValue(customStartMs)
   );
@@ -320,6 +330,128 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
       ? `${sign}${abs.toFixed(3)} in`
       : `${sign}${abs.toFixed(2)} in`;
   };
+
+  // Alert-Level Gusts (scans every un-downsampled 1-min obs_st + live rapid_wind spikes in active timeframe)
+  const alertLevelGusts = useMemo(() => {
+    interface AlertGustRow {
+      id: string;
+      timestampMs: number;
+      directionDeg: number;
+      rawAvgMph: number;
+      rawGustMph: number;
+      openAvgMph: number;
+      openGustMph: number;
+      source: 'rapid_wind' | 'obs_st';
+    }
+
+    const nowMs = Date.now();
+    let windowStartMs = 0;
+    let windowEndMs = nowMs + 60_000;
+    if (activeRange === HistoryRange.CUSTOM) {
+      windowStartMs = customStartMs;
+      windowEndMs = customEndMs;
+    } else if (activeRange === HistoryRange.HOURS_24) {
+      windowStartMs = nowMs - 24 * 3600_000;
+    } else if (activeRange === HistoryRange.DAYS_7) {
+      windowStartMs = nowMs - 7 * 24 * 3600_000;
+    } else if (activeRange === HistoryRange.DAYS_30) {
+      windowStartMs = nowMs - 30 * 24 * 3600_000;
+    }
+
+    const thresholdMph = gustThresholdMph;
+    const qualifyingSpikes: AlertGustRow[] = [];
+
+    for (const spike of rapidWindSpikes) {
+      if (spike.timestampMs < windowStartMs || spike.timestampMs > windowEndMs) continue;
+      const est = estimateOpenTerrainWind(
+        spike.avgMph,
+        spike.gustMph,
+        spike.directionDeg,
+        openTerrainTrim,
+        siteCalibration,
+        true
+      );
+      const metricMph = gustThresholdSource === 'raw' ? spike.gustMph : est.estPeakGustMph;
+      if (metricMph < thresholdMph) continue;
+      qualifyingSpikes.push({
+        id: `rw_${spike.timestampMs}`,
+        timestampMs: spike.timestampMs,
+        directionDeg: spike.directionDeg,
+        rawAvgMph: spike.avgMph,
+        rawGustMph: spike.gustMph,
+        openAvgMph: est.estSustainedMph,
+        openGustMph: est.estPeakGustMph,
+        source: 'rapid_wind',
+      });
+    }
+
+    const allQualifying: AlertGustRow[] = [...qualifyingSpikes];
+
+    for (const pt of rawPoints) {
+      const est = estimateOpenTerrainWind(
+        pt.avgMph,
+        pt.gustMph,
+        pt.directionDeg,
+        openTerrainTrim,
+        siteCalibration,
+        true
+      );
+      const metricMph = gustThresholdSource === 'raw' ? pt.gustMph : est.estPeakGustMph;
+      if (metricMph < thresholdMph) continue;
+
+      // Prefer exact second-level rapid_wind spike when it matches this 1-minute obs_st record
+      const coveredByRapid = qualifyingSpikes.some(
+        (s) => Math.abs(s.timestampMs - pt.timestampMs) <= 55_000 && s.rawGustMph >= pt.gustMph - 0.5
+      );
+      if (coveredByRapid) continue;
+
+      allQualifying.push({
+        id: `obs_${pt.timestampMs}`,
+        timestampMs: pt.timestampMs,
+        directionDeg: pt.directionDeg,
+        rawAvgMph: pt.avgMph,
+        rawGustMph: pt.gustMph,
+        openAvgMph: est.estSustainedMph,
+        openGustMph: est.estPeakGustMph,
+        source: 'obs_st',
+      });
+    }
+
+    if (gustGroupInterval === '1m') {
+      allQualifying.sort((a, b) => b.timestampMs - a.timestampMs);
+      return allQualifying;
+    }
+
+    const bucketMs = gustGroupInterval === '5m' ? 5 * 60_000 : 15 * 60_000;
+    const buckets = new Map<number, AlertGustRow>();
+    for (const row of allQualifying) {
+      const key = Math.floor(row.timestampMs / bucketMs);
+      const existing = buckets.get(key);
+      if (!existing) {
+        buckets.set(key, row);
+      } else {
+        const rowScore = gustThresholdSource === 'raw' ? row.rawGustMph : row.openGustMph;
+        const existingScore =
+          gustThresholdSource === 'raw' ? existing.rawGustMph : existing.openGustMph;
+        if (rowScore > existingScore || (rowScore === existingScore && row.timestampMs > existing.timestampMs)) {
+          buckets.set(key, row);
+        }
+      }
+    }
+
+    return Array.from(buckets.values()).sort((a, b) => b.timestampMs - a.timestampMs);
+  }, [
+    rawPoints,
+    rapidWindSpikes,
+    activeRange,
+    customStartMs,
+    customEndMs,
+    gustThresholdMph,
+    gustThresholdSource,
+    gustGroupInterval,
+    openTerrainTrim,
+    siteCalibration,
+  ]);
 
   const handleApplyCustom = () => {
     setRangeValidationError(null);
@@ -527,6 +659,137 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
     }
 
     downloadCsv(buildCsvFilename('rain-comparison'), lines);
+  };
+
+  const formatLocalDateIso = (ms: number): string => {
+    const dt = new Date(ms);
+    if (stationConnection.timezoneId) {
+      try {
+        return new Intl.DateTimeFormat('en-CA', {
+          timeZone: stationConnection.timezoneId,
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(dt);
+      } catch {
+        // Fallback below
+      }
+    }
+    return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+  };
+
+  const handleCopyNwsGustLog = async () => {
+    if (alertLevelGusts.length === 0) return;
+
+    const stationLabel = stationConnection.stationName || 'Tempest Station';
+    const tzLabel = stationConnection.timezoneId || 'Local Time';
+    const thresholdText = `${gustThresholdSource === 'raw' ? 'Raw' : '10m Open'} >= ${formatWindValue(gustThresholdMph, windUnit, 0)} ${uLabel}`;
+    const groupLabel =
+      gustGroupInterval === '1m'
+        ? 'All 1-Min'
+        : gustGroupInterval === '5m'
+        ? '5m Peak Buckets'
+        : '15m Peak Buckets';
+
+    const maxRaw = alertLevelGusts.reduce(
+      (best, r) => (r.rawGustMph > best.rawGustMph ? r : best),
+      alertLevelGusts[0]
+    );
+    const max10m = alertLevelGusts.reduce(
+      (best, r) => (r.openGustMph > best.openGustMph ? r : best),
+      alertLevelGusts[0]
+    );
+
+    const headerLines = [
+      `NWS Storm Spotter Gust Report — ${stationLabel}`,
+      `Window: ${rangeDisplayLabel} | Filter: ${thresholdText} | Grouping: ${groupLabel} | Events: ${alertLevelGusts.length}`,
+      `Timezone: ${tzLabel} | Generated: ${formatLocalDateIso(Date.now())} ${formatTimeHMS(Date.now(), stationConnection.timezoneId)}`,
+      `Peak Raw Gust: ${formatWindValue(maxRaw.rawGustMph, windUnit)} ${uLabel} ${degreesToCardinal(maxRaw.directionDeg)} (${Math.round(maxRaw.directionDeg)}°) @ ${formatTableDate(maxRaw.timestampMs)}, ${formatTimeHMS(maxRaw.timestampMs, stationConnection.timezoneId)}`,
+      `Peak 10m Open Gust: ${formatWindValue(max10m.openGustMph, windUnit)} ${uLabel} ${degreesToCardinal(max10m.directionDeg)} (${Math.round(max10m.directionDeg)}°) @ ${formatTableDate(max10m.timestampMs)}, ${formatTimeHMS(max10m.timestampMs, stationConnection.timezoneId)}`,
+      '',
+      'Timestamp                | Dir       | Raw Avg    | Raw Gust   | 10m Avg    | 10m Gust',
+      '------------------------------------------------------------------------------------------',
+    ];
+
+    const rowLines = alertLevelGusts.map((row) => {
+      const tsStr = `${formatTableDate(row.timestampMs)}, ${formatTimeHMS(row.timestampMs, stationConnection.timezoneId)}`.padEnd(24, ' ');
+      const dirStr = `${degreesToCardinal(row.directionDeg)} ${Math.round(row.directionDeg)}°`.padEnd(9, ' ');
+      const rAvg = `${formatWindValue(row.rawAvgMph, windUnit)} ${uLabel}`.padEnd(10, ' ');
+      const rGust = `${formatWindValue(row.rawGustMph, windUnit)} ${uLabel}`.padEnd(10, ' ');
+      const oAvg = `${formatWindValue(row.openAvgMph, windUnit)} ${uLabel}`.padEnd(10, ' ');
+      const oGust = `${formatWindValue(row.openGustMph, windUnit)} ${uLabel}`;
+      return `${tsStr} | ${dirStr} | ${rAvg} | ${rGust} | ${oAvg} | ${oGust}`;
+    });
+
+    const reportText = [...headerLines, ...rowLines].join('\n');
+
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(reportText);
+      } else {
+        throw new Error('Clipboard unavailable');
+      }
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = reportText;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } catch {
+        // Ignore clipboard fallback error
+      }
+      document.body.removeChild(ta);
+    }
+
+    setNwsCopied(true);
+    window.setTimeout(() => setNwsCopied(false), 2000);
+  };
+
+  const handleExportAlertGustCsv = () => {
+    if (alertLevelGusts.length === 0) return;
+
+    const headers = [
+      'Timestamp (Local)',
+      'Cardinal Direction',
+      'Direction (deg)',
+      `Raw Avg (${uLabel})`,
+      `Raw Gust (${uLabel})`,
+      `10m Open Avg (${uLabel})`,
+      `10m Open Gust (${uLabel})`,
+      'Source',
+      'Filter',
+      'Grouping',
+    ];
+
+    const filterStr = `${gustThresholdSource === 'raw' ? 'Raw' : '10m'} >= ${formatWindValue(gustThresholdMph, windUnit, 0)} ${uLabel}`;
+    const groupStr =
+      gustGroupInterval === '1m' ? 'All 1-Min' : gustGroupInterval === '5m' ? '5m' : '15m';
+
+    const lines: string[] = [headers.map(csvEscape).join(',')];
+
+    for (const row of alertLevelGusts) {
+      lines.push(
+        [
+          formatLocalCsvTimestamp(row.timestampMs),
+          degreesToCardinal(row.directionDeg),
+          Math.round(row.directionDeg),
+          convertWindFromMph(row.rawAvgMph, windUnit).toFixed(2),
+          convertWindFromMph(row.rawGustMph, windUnit).toFixed(2),
+          convertWindFromMph(row.openAvgMph, windUnit).toFixed(2),
+          convertWindFromMph(row.openGustMph, windUnit).toFixed(2),
+          row.source,
+          filterStr,
+          groupStr,
+        ]
+          .map(csvEscape)
+          .join(',')
+      );
+    }
+
+    downloadCsv(buildCsvFilename('alert-level-gusts'), lines);
   };
 
   const rangeOptions: HistoryRange[] = [
@@ -797,6 +1060,33 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {/* Compact Gust Log Toggle Switch (OFF by default) */}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={showGustLog}
+                aria-label="Toggle Alert-Level Gusts log"
+                onClick={() => setShowGustLog((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full border text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  showGustLog
+                    ? 'bg-amber-500/15 border-amber-500/45 text-amber-700 dark:text-amber-300'
+                    : 'bg-[#EEF2F7] dark:bg-[#1A2234] border-[#DCE3EE] dark:border-[#1E293B] text-slate-600 dark:text-slate-300 hover:border-amber-500/50'
+                }`}
+              >
+                <span>Gust Log</span>
+                <span
+                  className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
+                    showGustLog ? 'bg-amber-500' : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform ${
+                      showGustLog ? 'translate-x-3.5' : 'translate-x-0.5'
+                    }`}
+                  />
+                </span>
+              </button>
+
               <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                 <span>Rows</span>
                 <select
@@ -1077,6 +1367,233 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
           )}
         </div>
       </div>
+
+      {/* Toggle-Revealed Alert-Level Gusts Card (Hidden When Gust Log Toggle Is Off) */}
+      {showGustLog && (
+        <div className="w-full rounded-[20px] bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] p-4 sm:p-5 space-y-3.5">
+          {/* Header Row: Title & Count + Copy NWS & Export Gust CSV */}
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-rose-500/12 border border-rose-500/25 flex items-center justify-center shrink-0 mt-0.5">
+                <AlertTriangle className="w-4 h-4 text-rose-500" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Alert-Level Gusts ({alertLevelGusts.length}{' '}
+                  {alertLevelGusts.length === 1 ? 'Event' : 'Events'})
+                </h3>
+                <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                  Un-downsampled obs_st &amp; rapid_wind peaks in {rangeDisplayLabel} • newest first
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleCopyNwsGustLog}
+                disabled={alertLevelGusts.length === 0}
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-semibold bg-[#EEF2F7] dark:bg-[#1A2234] border border-[#DCE3EE] dark:border-[#1E293B] text-slate-800 dark:text-slate-100 hover:border-sky-500 disabled:opacity-45 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {nwsCopied ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    Copied NWS
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5 shrink-0" />
+                    Copy NWS
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExportAlertGustCsv}
+                disabled={alertLevelGusts.length === 0}
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-semibold bg-slate-900 text-white dark:bg-sky-400 dark:text-slate-950 hover:opacity-90 disabled:opacity-45 transition-opacity whitespace-nowrap cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                Export Gust CSV
+              </button>
+            </div>
+          </div>
+
+          {/* Interactive Filter Controls: Threshold Source Toggle + Interval Grouping Pill */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
+            {/* Threshold Source Toggle: Raw >= [X] mph | 10m >= [X] mph */}
+            <div
+              className="inline-flex p-0.5 rounded-full bg-[#EEF2F7] dark:bg-[#1A2234] border border-[#DCE3EE] dark:border-[#1E293B]"
+              role="group"
+              aria-label="Gust threshold source"
+            >
+              <button
+                type="button"
+                onClick={() => setGustThresholdSource('raw')}
+                className={`px-2.5 sm:px-3 py-1 rounded-full text-[11px] sm:text-xs font-mono font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                  gustThresholdSource === 'raw'
+                    ? 'bg-slate-900 text-white dark:bg-amber-400 dark:text-slate-950'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                Raw &gt;= {formatWindValue(gustThresholdMph, windUnit, 0)} {uLabel}
+              </button>
+              <button
+                type="button"
+                onClick={() => setGustThresholdSource('10m')}
+                className={`px-2.5 sm:px-3 py-1 rounded-full text-[11px] sm:text-xs font-mono font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                  gustThresholdSource === '10m'
+                    ? 'bg-slate-900 text-white dark:bg-purple-400 dark:text-slate-950'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                10m &gt;= {formatWindValue(gustThresholdMph, windUnit, 0)} {uLabel}
+              </button>
+            </div>
+
+            {/* Interval Grouping Pill: All 1-Min | 5m | 15m */}
+            <div
+              className="inline-flex p-0.5 rounded-full bg-[#EEF2F7] dark:bg-[#1A2234] border border-[#DCE3EE] dark:border-[#1E293B]"
+              role="group"
+              aria-label="Gust interval grouping"
+            >
+              {(
+                [
+                  { id: '1m', label: 'All 1-Min' },
+                  { id: '5m', label: '5m' },
+                  { id: '15m', label: '15m' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setGustGroupInterval(opt.id)}
+                  className={`px-2.5 sm:px-3 py-1 rounded-full text-[11px] sm:text-xs font-mono font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                    gustGroupInterval === opt.id
+                      ? 'bg-slate-900 text-white dark:bg-sky-400 dark:text-slate-950'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Side-by-Side Raw & 10m Responsive Table */}
+          {alertLevelGusts.length === 0 ? (
+            <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/65 border border-[#E6ECF5] dark:border-[#1E293B] px-4 py-7 text-center text-xs text-slate-500 dark:text-slate-400 space-y-1">
+              <p>
+                No gusts met{' '}
+                <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
+                  {gustThresholdSource === 'raw' ? 'Raw' : '10m'} &gt;={' '}
+                  {formatWindValue(gustThresholdMph, windUnit, 0)} {uLabel}
+                </span>{' '}
+                in {rangeDisplayLabel}.
+              </p>
+              {totalObsRows > 0 && (
+                <p className="text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500">
+                  Window peaks: Raw {formatWindValue(rawSummary.peakGustMph, windUnit)} {uLabel} ·
+                  10m Open {formatWindValue(openSummary.estPeakGustMph, windUnit)} {uLabel}
+                  {gustThresholdSource === 'raw' && openSummary.estPeakGustMph >= gustThresholdMph
+                    ? ` — switch to 10m >= ${formatWindValue(gustThresholdMph, windUnit, 0)} ${uLabel} to inspect open-terrain peaks.`
+                    : ''}
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-[#E6ECF5] dark:border-[#1E293B]">
+              <div className="max-h-[460px] overflow-y-auto">
+                <table className="w-full border-collapse text-left">
+                  <thead className="sticky top-0 z-10 bg-[#F4F6FA] dark:bg-[#0B0F17] border-b border-[#E6ECF5] dark:border-[#1E293B]">
+                    <tr className="text-[10px] sm:text-[10.5px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      <th className="px-2 sm:px-3 py-2.5 font-semibold whitespace-nowrap">
+                        Exact Timestamp
+                      </th>
+                      <th className="px-2 sm:px-3 py-2.5 font-semibold whitespace-nowrap">
+                        Direction
+                      </th>
+                      <th className="px-2 sm:px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                        Raw Avg
+                      </th>
+                      <th className="px-2 sm:px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                        Raw Gust
+                      </th>
+                      <th className="px-2 sm:px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                        10m Open Avg
+                      </th>
+                      <th className="px-2 sm:px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                        10m Open Gust
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E6ECF5] dark:divide-[#1E293B] bg-white dark:bg-[#111827] text-xs sm:text-sm font-mono-tabular">
+                    {alertLevelGusts.map((row) => {
+                      const rawExceeded = row.rawGustMph >= gustThresholdMph;
+                      const openExceeded = row.openGustMph >= gustThresholdMph;
+                      return (
+                        <tr
+                          key={row.id}
+                          className="hover:bg-[#F8FAFC] dark:hover:bg-[#0B0F17]/50 transition-colors"
+                        >
+                          <td className="px-2 sm:px-3 py-2 text-slate-800 dark:text-slate-100 whitespace-nowrap">
+                            <span>
+                              {formatTableDate(row.timestampMs)},{' '}
+                              {formatTimeHMS(row.timestampMs, stationConnection.timezoneId)}
+                            </span>
+                            {row.source === 'rapid_wind' && (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded text-[9.5px] font-bold bg-sky-500/12 text-sky-600 dark:text-sky-400 border border-sky-500/25">
+                                3s
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-2 sm:px-3 py-2 text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                            <span className="font-semibold">
+                              {degreesToCardinal(row.directionDeg)}
+                            </span>{' '}
+                            <span className="text-slate-400 dark:text-slate-500">
+                              {Math.round(row.directionDeg)}°
+                            </span>
+                          </td>
+                          <td className="px-2 sm:px-3 py-2 text-right text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                            {formatWindValue(row.rawAvgMph, windUnit)}
+                            <span className="text-[10px] text-slate-400 ml-0.5">{uLabel}</span>
+                          </td>
+                          <td
+                            className={`px-2 sm:px-3 py-2 text-right font-bold whitespace-nowrap ${
+                              rawExceeded
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            {formatWindValue(row.rawGustMph, windUnit)}
+                            <span className="text-[10px] opacity-80 ml-0.5">{uLabel}</span>
+                          </td>
+                          <td className="px-2 sm:px-3 py-2 text-right text-sky-600 dark:text-sky-400 font-semibold whitespace-nowrap">
+                            {formatWindValue(row.openAvgMph, windUnit)}
+                            <span className="text-[10px] opacity-80 ml-0.5">{uLabel}</span>
+                          </td>
+                          <td
+                            className={`px-2 sm:px-3 py-2 text-right font-bold whitespace-nowrap ${
+                              openExceeded
+                                ? 'text-purple-600 dark:text-purple-400'
+                                : 'text-amber-700 dark:text-amber-300'
+                            }`}
+                          >
+                            {formatWindValue(row.openGustMph, windUnit)}
+                            <span className="text-[10px] opacity-80 ml-0.5">{uLabel}</span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

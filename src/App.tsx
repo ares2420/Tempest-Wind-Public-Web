@@ -1676,6 +1676,7 @@ export default function App() {
             customEndMs={customEndMs}
             chartPoints={historyChartPoints}
             rawPoints={historyRawPoints}
+            rapidWindSpikes={rapidWindSpikes}
             isLoading={isHistoryLoading}
             error={historyError}
             onSelectRange={setHistoryRange}
