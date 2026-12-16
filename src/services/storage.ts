@@ -5,6 +5,7 @@ import {
   DEFAULT_VALLEY_COLD_POOL_CONFIG,
   InAppAlert,
   TempestPreferences,
+  WindAlertSource,
 } from '../engine/types';
 
 const STORAGE_KEY = 'tempest_wind_web_prefs_v1';
@@ -170,6 +171,10 @@ export function loadPreferences(): TempestPreferences {
         typeof parsed?.severeConvectiveRiskEnabled === 'boolean'
           ? parsed.severeConvectiveRiskEnabled
           : DEFAULT_PREFERENCES.severeConvectiveRiskEnabled,
+      windAlertSource:
+        parsed?.windAlertSource === WindAlertSource.RAW_SENSOR
+          ? WindAlertSource.RAW_SENSOR
+          : WindAlertSource.ADJUSTED_10M,
       stationConnection: {
         ...BLANK_STATION_CONNECTION,
         ...(parsed?.stationConnection ?? {}),

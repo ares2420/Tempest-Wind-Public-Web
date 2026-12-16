@@ -21,6 +21,7 @@ import {
   SynopticPressureRegime,
   TempestPreferences,
   ValleyColdPoolStage,
+  WindAlertSource,
   WindRoseMetric,
   WindTelemetry,
 } from '../engine/types';
@@ -136,11 +137,14 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
     openTerrainTrim,
     rainCalibrationTrim,
     alertsEnabled,
+    windAlertSource,
     gustThresholdMph,
     lightningAlertDistanceMi,
     siteCalibration,
     stationConnection,
   } = preferences;
+
+  const is10mAlertSource = windAlertSource !== WindAlertSource.RAW_SENSOR;
 
   const isConfigured = Boolean(
     preferences.personalAccessToken.trim() && stationConnection.deviceId
@@ -245,10 +249,29 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
     [telemetry, stormSummary, estLive10mAvgMph, skyCover, siteCalibration]
   );
 
+  const estStormPeak = estimateOpenTerrainWind(
+    stormSummary.avgWindMph,
+    stormSummary.committedPeakGustMph,
+    stormSummary.peakGustDirectionDeg,
+    openTerrainTrim,
+    siteCalibration,
+    true
+  );
+  const stormPeak10mMph =
+    stormSummary.peak10mGustTimestampMs != null
+      ? stormSummary.peak10mGustMph
+      : estStormPeak.estPeakGustMph;
+  const stormPeak10mDirDeg =
+    stormSummary.peak10mGustTimestampMs != null
+      ? stormSummary.peak10mGustDirectionDeg
+      : stormSummary.peakGustDirectionDeg;
+  const stormPeak10mTsMs =
+    stormSummary.peak10mGustTimestampMs ?? stormSummary.peakGustTimestampMs;
+
   const gustTriggered =
     alertsEnabled &&
     hasWind &&
-    stormSummary.committedPeakGustMph >= gustThresholdMph;
+    (is10mAlertSource ? stormPeak10mMph : stormSummary.committedPeakGustMph) >= gustThresholdMph;
   const lightningTriggered =
     alertsEnabled &&
     stormSummary.hasConfirmedLightning &&
@@ -281,25 +304,6 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
       stormSummary.approachingSystem.active,
     ]
   );
-
-  const estStormPeak = estimateOpenTerrainWind(
-    stormSummary.avgWindMph,
-    stormSummary.committedPeakGustMph,
-    stormSummary.peakGustDirectionDeg,
-    openTerrainTrim,
-    siteCalibration,
-    true
-  );
-  const stormPeak10mMph =
-    stormSummary.peak10mGustTimestampMs != null
-      ? stormSummary.peak10mGustMph
-      : estStormPeak.estPeakGustMph;
-  const stormPeak10mDirDeg =
-    stormSummary.peak10mGustTimestampMs != null
-      ? stormSummary.peak10mGustDirectionDeg
-      : stormSummary.peakGustDirectionDeg;
-  const stormPeak10mTsMs =
-    stormSummary.peak10mGustTimestampMs ?? stormSummary.peakGustTimestampMs;
 
   // Rain Rate & Calibrated Rain (1h / 3h / 6h rolling accumulation)
   const rawRateInHr = stormSummary.liveRainRateInHr;
@@ -674,7 +678,8 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
           {/* Wind Alerts & NWS Log Sync Footer */}
           <div className="mt-3.5 pt-3 border-t border-[#E6ECF5] dark:border-[#1E293B] flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
-              Alert Trigger: {formatWindValue(gustThresholdMph, windUnit, 0)} {uLabel} ·{' '}
+              Alert Trigger ({is10mAlertSource ? '10m' : 'Raw'}):{' '}
+              {formatWindValue(gustThresholdMph, windUnit, 0)} {uLabel} ·{' '}
               {alertsEnabled ? 'Armed' : 'Muted'}
             </span>
 

@@ -21,6 +21,7 @@ import {
   SiteCalibrationConfig,
   StationConnectionConfig,
   TempestPreferences,
+  WindAlertSource,
   WindUnit,
 } from '../engine/types';
 import {
@@ -1094,7 +1095,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   onTriggerTestInAppAlert();
                   sendBrowserNotification({
                     title: 'Tempest Wind Alert Test',
-                    body: `Gust threshold (${formatWindValue(preferences.gustThresholdMph, activeWindUnit, 0)} ${activeUnitLabel}) and lightning radar (${preferences.lightningAlertDistanceMi} mi) alerts are active.`,
+                    body: `${preferences.windAlertSource !== WindAlertSource.RAW_SENSOR ? '10m Adjusted' : 'Raw Sensor'} gust threshold (${formatWindValue(preferences.gustThresholdMph, activeWindUnit, 0)} ${activeUnitLabel}) and lightning radar (${preferences.lightningAlertDistanceMi} mi) alerts are active.`,
                     tag: 'tempest_test',
                     cooldownMs: 0,
                     enabled: preferences.browserNotificationsEnabled,

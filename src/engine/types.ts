@@ -94,6 +94,11 @@ export enum FeelsLikeMode {
   PURE_NWS = 'PURE_NWS',
 }
 
+export enum WindAlertSource {
+  ADJUSTED_10M = 'ADJUSTED_10M',
+  RAW_SENSOR = 'RAW_SENSOR',
+}
+
 export enum BatteryHealthStatus {
   SOLAR_CHARGING = 'SOLAR_CHARGING',
   NORMAL_RESERVE = 'NORMAL_RESERVE',
@@ -345,6 +350,7 @@ export interface TempestPreferences {
   alertsEnabled: boolean;
   browserNotificationsEnabled: boolean;
   severeConvectiveRiskEnabled: boolean;
+  windAlertSource: WindAlertSource;
   gustThresholdMph: number;
   lightningAlertDistanceMi: number;
   compassArrowColor: string;
@@ -659,6 +665,7 @@ export const DEFAULT_PREFERENCES: TempestPreferences = {
   alertsEnabled: true,
   browserNotificationsEnabled: false,
   severeConvectiveRiskEnabled: true,
+  windAlertSource: WindAlertSource.ADJUSTED_10M,
   gustThresholdMph: 15.0,
   lightningAlertDistanceMi: 15.0,
   compassArrowColor: '#38BDF8',

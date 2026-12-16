@@ -28,6 +28,7 @@ import {
   TempestPreferences,
   ThermalComfortMode,
   ValleyColdPoolStage,
+  WindAlertSource,
   WindRoseMetric,
   WindSample,
   WindTelemetry,
@@ -155,12 +156,15 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     rainCalibrationTrim,
     alertsEnabled,
     browserNotificationsEnabled,
+    windAlertSource,
     gustThresholdMph,
     lightningAlertDistanceMi,
     compassArrowColor,
     siteCalibration,
     stationConnection,
   } = preferences;
+
+  const is10mAlertSource = windAlertSource !== WindAlertSource.RAW_SENSOR;
 
   const isConfigured = Boolean(
     preferences.personalAccessToken.trim() && stationConnection.deviceId
@@ -283,7 +287,18 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     ? `10m Open Est · ${beaufortDescriptionForMph(displaySpeedMph)}`
     : liveTick.beaufortDescription;
 
-  const gustExceeded = alertsEnabled && isLiveData && displayGustMph >= gustThresholdMph;
+  const liveAlert10mGustMph = estimateOpenTerrainWind(
+    liveTick.avg1mMph,
+    liveTick.gustMph,
+    liveTick.directionDeg,
+    openTerrainTrim,
+    siteCalibration,
+    true
+  ).estPeakGustMph;
+  const gustExceeded =
+    alertsEnabled &&
+    isLiveData &&
+    (is10mAlertSource ? liveAlert10mGustMph : liveTick.gustMph) >= gustThresholdMph;
 
   const displaySamples = useMemo(() => {
     if (!isCompass10mMode) return recentSamples;
@@ -356,8 +371,21 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   );
 
   const effectivePeakGustMph = stormSummary.committedPeakGustMph;
+  const effective10mPeakGustMph =
+    stormSummary.peak10mGustTimestampMs != null
+      ? stormSummary.peak10mGustMph
+      : estimateOpenTerrainWind(
+          stormSummary.avgWindMph,
+          stormSummary.committedPeakGustMph,
+          stormSummary.peakGustDirectionDeg,
+          openTerrainTrim,
+          siteCalibration,
+          true
+        ).estPeakGustMph;
   const gustTriggered =
-    alertsEnabled && stormSummary.windPoints.length > 0 && effectivePeakGustMph >= gustThresholdMph;
+    alertsEnabled &&
+    stormSummary.windPoints.length > 0 &&
+    (is10mAlertSource ? effective10mPeakGustMph : effectivePeakGustMph) >= gustThresholdMph;
   const lightningTriggered =
     alertsEnabled &&
     stormSummary.hasConfirmedLightning &&

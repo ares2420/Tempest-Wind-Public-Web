@@ -16,6 +16,7 @@ import {
   StreamStatus,
   TempestPreferences,
   ValleyColdPoolStage,
+  WindAlertSource,
   WindSample,
   WindTelemetry,
   WindUnit,
@@ -74,6 +75,7 @@ import {
   savePreferences,
 } from './services/storage';
 import {
+  playAlertChime,
   requestBrowserNotificationPermission,
   sendBrowserNotification,
 } from './services/notifications';
@@ -215,6 +217,10 @@ export default function App() {
           MAX_PERSISTED_ALERTS
         )
       );
+
+      if (prefsRef.current.alertsEnabled || key === 'test_alert') {
+        playAlertChime(level);
+      }
 
       sendBrowserNotification({
         title,
@@ -502,6 +508,7 @@ export default function App() {
             openTerrainTrim: p.openTerrainTrim,
             rainCalibrationTrim: p.rainCalibrationTrim,
             gustThresholdMph: p.gustThresholdMph,
+            windAlertSource: p.windAlertSource,
             lightningAlertDistanceMi: p.lightningAlertDistanceMi,
             windUnit: p.windUnit,
             latitudeDeg: p.stationConnection.latitudeDeg,
@@ -751,14 +758,26 @@ export default function App() {
             return [...prev.slice(-29), next];
           });
 
-          if (p.alertsEnabled && speed >= p.gustThresholdMph) {
-            pushAlert(
-              'gust_alert',
-              'warning',
-              'Peak Gust Alert',
-              `Live wind reached ${formatWindValue(speed, p.windUnit)} ${windUnitLabel(p.windUnit)} ${degreesToCardinal(correctedDir)} (threshold ${formatWindValue(p.gustThresholdMph, p.windUnit)} ${windUnitLabel(p.windUnit)}).`,
-              ALERT_DEDUP_COOLDOWN_MS
-            );
+          const estRapid = estimateOpenTerrainWind(
+            speed,
+            speed,
+            correctedDir,
+            p.openTerrainTrim,
+            p.siteCalibration,
+            true
+          );
+          const use10mSource = p.windAlertSource !== WindAlertSource.RAW_SENSOR;
+          const primaryRapidGustMph = use10mSource ? estRapid.estPeakGustMph : speed;
+          if (p.alertsEnabled && primaryRapidGustMph >= p.gustThresholdMph) {
+            const uLabel = windUnitLabel(p.windUnit);
+            const cardinal = degreesToCardinal(correctedDir);
+            const rawStr = `${formatWindValue(speed, p.windUnit)} ${uLabel}`;
+            const est10mStr = `${formatWindValue(estRapid.estPeakGustMph, p.windUnit)} ${uLabel}`;
+            const threshStr = `${formatWindValue(p.gustThresholdMph, p.windUnit, 0)} ${uLabel}`;
+            const msg = use10mSource
+              ? `10m Peak Gust ${est10mStr} (Raw ${rawStr}) ${cardinal} exceeded ${threshStr} threshold.`
+              : `Raw Peak Gust ${rawStr} (10m ${est10mStr}) ${cardinal} exceeded ${threshStr} threshold.`;
+            pushAlert('gust_alert', 'warning', 'Peak Gust Alert', msg, ALERT_DEDUP_COOLDOWN_MS);
           }
           break;
         }
@@ -772,14 +791,15 @@ export default function App() {
             event.stationPressureMb
           );
           const deltaTF = calculateDeltaTF(event.airTempF, wetBulbTempF);
-          const estOpen = estimateOpenTerrainWind(
+          const estOpenWind = estimateOpenTerrainWind(
             event.windAvgMph,
             event.windGustMph,
             correctedDir,
             p.openTerrainTrim,
             p.siteCalibration,
             true
-          ).estSustainedMph;
+          );
+          const estOpen = estOpenWind.estSustainedMph;
           const vcpEval = evaluateValleyColdPoolStage({
             siteCalibration: p.siteCalibration,
             solarRadiationWm2: event.solarRadiationWm2,
@@ -885,14 +905,18 @@ export default function App() {
             return deduped;
           });
 
-          if (p.alertsEnabled && event.windGustMph >= p.gustThresholdMph) {
-            pushAlert(
-              'gust_alert',
-              'warning',
-              'Peak Gust Alert',
-              `1-minute peak gust reached ${formatWindValue(event.windGustMph, p.windUnit)} ${windUnitLabel(p.windUnit)} ${degreesToCardinal(correctedDir)} (threshold ${formatWindValue(p.gustThresholdMph, p.windUnit)} ${windUnitLabel(p.windUnit)}).`,
-              ALERT_DEDUP_COOLDOWN_MS
-            );
+          const use10mSource = p.windAlertSource !== WindAlertSource.RAW_SENSOR;
+          const primaryObsGustMph = use10mSource ? estOpenWind.estPeakGustMph : event.windGustMph;
+          if (p.alertsEnabled && primaryObsGustMph >= p.gustThresholdMph) {
+            const uLabel = windUnitLabel(p.windUnit);
+            const cardinal = degreesToCardinal(correctedDir);
+            const rawStr = `${formatWindValue(event.windGustMph, p.windUnit)} ${uLabel}`;
+            const est10mStr = `${formatWindValue(estOpenWind.estPeakGustMph, p.windUnit)} ${uLabel}`;
+            const threshStr = `${formatWindValue(p.gustThresholdMph, p.windUnit, 0)} ${uLabel}`;
+            const msg = use10mSource
+              ? `10m Peak Gust ${est10mStr} (Raw ${rawStr}) ${cardinal} exceeded ${threshStr} threshold.`
+              : `Raw Peak Gust ${rawStr} (10m ${est10mStr}) ${cardinal} exceeded ${threshStr} threshold.`;
+            pushAlert('gust_alert', 'warning', 'Peak Gust Alert', msg, ALERT_DEDUP_COOLDOWN_MS);
           }
           break;
         }
@@ -1175,14 +1199,59 @@ export default function App() {
     liveTick.gustMph,
     stormSummary.committedPeakGustMph
   );
-  const pinnedEffectivePeakDirDeg =
-    liveTick.gustMph >= stormSummary.committedPeakGustMph && liveTick.lastUpdatedMs > 0
-      ? liveTick.directionDeg
+  const pinnedRawPeakIsLive =
+    liveTick.gustMph >= stormSummary.committedPeakGustMph && liveTick.lastUpdatedMs > 0;
+  const pinnedEffectivePeakDirDeg = pinnedRawPeakIsLive
+    ? liveTick.peakGustDirectionDeg ?? liveTick.directionDeg
+    : stormSummary.peakGustDirectionDeg;
+  const pinnedEffectivePeakTimestampMs = pinnedRawPeakIsLive
+    ? liveTick.peakGustTimestampMs ?? liveTick.lastUpdatedMs
+    : stormSummary.peakGustTimestampMs;
+
+  const liveTickEst10mGustMph = estimateOpenTerrainWind(
+    liveTick.avg1mMph,
+    liveTick.gustMph,
+    liveTick.peakGustDirectionDeg ?? liveTick.directionDeg,
+    preferences.openTerrainTrim,
+    preferences.siteCalibration,
+    true
+  ).estPeakGustMph;
+  const stormSummaryFallback10mGustMph = estimateOpenTerrainWind(
+    stormSummary.avgWindMph,
+    stormSummary.committedPeakGustMph,
+    stormSummary.peakGustDirectionDeg,
+    preferences.openTerrainTrim,
+    preferences.siteCalibration,
+    true
+  ).estPeakGustMph;
+  const summaryPeak10mMph =
+    stormSummary.peak10mGustTimestampMs != null
+      ? stormSummary.peak10mGustMph
+      : stormSummaryFallback10mGustMph;
+  const summaryPeak10mDirDeg =
+    stormSummary.peak10mGustTimestampMs != null
+      ? stormSummary.peak10mGustDirectionDeg
       : stormSummary.peakGustDirectionDeg;
+  const summaryPeak10mTsMs =
+    stormSummary.peak10mGustTimestampMs ?? stormSummary.peakGustTimestampMs;
+  const pinned10mPeakIsLive =
+    liveTick.lastUpdatedMs > 0 && liveTickEst10mGustMph >= summaryPeak10mMph;
+  const pinnedEffective10mPeakGustMph = Math.max(liveTickEst10mGustMph, summaryPeak10mMph);
+  const pinnedEffective10mPeakDirDeg = pinned10mPeakIsLive
+    ? liveTick.peakGustDirectionDeg ?? liveTick.directionDeg
+    : summaryPeak10mDirDeg;
+  const pinnedEffective10mPeakTimestampMs = pinned10mPeakIsLive
+    ? liveTick.peakGustTimestampMs ?? liveTick.lastUpdatedMs
+    : summaryPeak10mTsMs;
+
+  const is10mAlertSource = preferences.windAlertSource !== WindAlertSource.RAW_SENSOR;
+  const pinnedActiveAlertGustMph = is10mAlertSource
+    ? pinnedEffective10mPeakGustMph
+    : pinnedEffectivePeakGustMph;
   const pinnedGustTriggered =
     preferences.alertsEnabled &&
     (telemetry.isVerifiedLive || stormSummary.windPoints.length > 0) &&
-    pinnedEffectivePeakGustMph >= preferences.gustThresholdMph;
+    pinnedActiveAlertGustMph >= preferences.gustThresholdMph;
   const pinnedLightningTriggered =
     preferences.alertsEnabled &&
     stormSummary.hasConfirmedLightning &&
@@ -1241,25 +1310,29 @@ export default function App() {
       );
     }
 
-    const estPeakLive = estimateOpenTerrainWind(
-      stormSummary.avgWindMph,
-      pinnedEffectivePeakGustMph,
-      pinnedEffectivePeakDirDeg,
-      preferences.openTerrainTrim,
-      preferences.siteCalibration,
-      true
-    );
+    const use10mAlertSrc = preferences.windAlertSource !== WindAlertSource.RAW_SENSOR;
+    const primaryWatchGustMph = use10mAlertSrc
+      ? pinnedEffective10mPeakGustMph
+      : pinnedEffectivePeakGustMph;
     const elevatedWindWatchLive =
       !pinnedGustTriggered &&
-      (pinnedEffectivePeakGustMph >= Math.max(12, preferences.gustThresholdMph * 0.8) ||
-        estPeakLive.estPeakGustMph >= 20.0);
+      (primaryWatchGustMph >= Math.max(12, preferences.gustThresholdMph * 0.8) ||
+        (!use10mAlertSrc && pinnedEffective10mPeakGustMph >= 20.0));
     if (elevatedWindWatchLive) {
       const uLabel = windUnitLabel(preferences.windUnit);
+      const rawStr = `${formatWindValue(pinnedEffectivePeakGustMph, preferences.windUnit)} ${uLabel}`;
+      const est10mStr = `${formatWindValue(pinnedEffective10mPeakGustMph, preferences.windUnit)} ${uLabel}`;
+      const threshStr = `${formatWindValue(preferences.gustThresholdMph, preferences.windUnit, 0)} ${uLabel}`;
+      const dirCardinal = degreesToCardinal(
+        use10mAlertSrc ? pinnedEffective10mPeakDirDeg : pinnedEffectivePeakDirDeg
+      );
       pushAlert(
         'elevated_wind_watch',
         'watch',
         'Elevated Wind / Gust Watch',
-        `Elevated gust ${formatWindValue(pinnedEffectivePeakGustMph, preferences.windUnit)} ${uLabel} raw (${formatWindValue(estPeakLive.estPeakGustMph, preferences.windUnit)} ${uLabel} 10m est · ${degreesToCardinal(pinnedEffectivePeakDirDeg)}).`,
+        use10mAlertSrc
+          ? `10m Peak Gust ${est10mStr} (Raw ${rawStr}) ${dirCardinal} approaching ${threshStr} threshold.`
+          : `Raw Peak Gust ${rawStr} (10m ${est10mStr}) ${dirCardinal} approaching ${threshStr} threshold.`,
         SIXTY_MIN_MS
       );
     }
@@ -1376,6 +1449,8 @@ export default function App() {
     stormSummary.pressureDelta3HrInHg,
     pinnedEffectivePeakGustMph,
     pinnedEffectivePeakDirDeg,
+    pinnedEffective10mPeakGustMph,
+    pinnedEffective10mPeakDirDeg,
     pinnedGustTriggered,
     pinnedPhaseAnalysis,
     todayRawRainIn,
@@ -1383,6 +1458,7 @@ export default function App() {
     preferences.rainCalibrationTrim,
     preferences.siteCalibration,
     preferences.gustThresholdMph,
+    preferences.windAlertSource,
     preferences.windUnit,
     preferences.severeConvectiveRiskEnabled,
     pushAlert,
@@ -1616,6 +1692,12 @@ export default function App() {
             todayRainIn={todayRawRainIn}
             effectivePeakGustMph={pinnedEffectivePeakGustMph}
             effectivePeakDirectionDeg={pinnedEffectivePeakDirDeg}
+            effectivePeakTimestampMs={pinnedEffectivePeakTimestampMs}
+            effective10mPeakGustMph={pinnedEffective10mPeakGustMph}
+            effective10mPeakDirectionDeg={pinnedEffective10mPeakDirDeg}
+            effective10mPeakTimestampMs={pinnedEffective10mPeakTimestampMs}
+            windAlertSource={preferences.windAlertSource}
+            timezoneId={preferences.stationConnection.timezoneId}
             openTerrainTrim={preferences.openTerrainTrim}
             rainCalibrationTrim={preferences.rainCalibrationTrim}
             gustTriggered={pinnedGustTriggered}
@@ -1784,15 +1866,23 @@ export default function App() {
             onSelectUnit={(unit: WindUnit) =>
               updatePreferences((prev) => ({ ...prev, windUnit: unit }))
             }
-            onTriggerTestAlert={() =>
+            onTriggerTestAlert={() => {
+              const uLabel = windUnitLabel(preferences.windUnit);
+              const is10m = preferences.windAlertSource !== WindAlertSource.RAW_SENSOR;
+              const srcLabel = is10m ? '10m Adjusted' : 'Raw Sensor';
+              const rawPeakStr = `${formatWindValue(pinnedEffectivePeakGustMph, preferences.windUnit)} ${uLabel}`;
+              const est10mPeakStr = `${formatWindValue(pinnedEffective10mPeakGustMph, preferences.windUnit)} ${uLabel}`;
+              const threshStr = `${formatWindValue(preferences.gustThresholdMph, preferences.windUnit, 0)} ${uLabel}`;
               pushAlert(
                 'test_alert',
                 'watch',
                 'Alert System Verified',
-                `Monitoring gusts ≥ ${formatWindValue(preferences.gustThresholdMph, preferences.windUnit)} ${windUnitLabel(preferences.windUnit)} and lightning ≤ ${preferences.lightningAlertDistanceMi.toFixed(0)} mi.`,
+                is10m
+                  ? `10m Peak Gust ${est10mPeakStr} (Raw ${rawPeakStr}) · Monitoring ${srcLabel} gusts ≥ ${threshStr} and lightning ≤ ${preferences.lightningAlertDistanceMi.toFixed(0)} mi.`
+                  : `Raw Peak Gust ${rawPeakStr} (10m ${est10mPeakStr}) · Monitoring ${srcLabel} gusts ≥ ${threshStr} and lightning ≤ ${preferences.lightningAlertDistanceMi.toFixed(0)} mi.`,
                 0
-              )
-            }
+              );
+            }}
             onClearAlertHistory={() => {
               alertLogClearedAtMsRef.current = Date.now();
               alertCooldownRef.current = {};
@@ -1829,15 +1919,23 @@ export default function App() {
                 lastUpdatedMs: 0,
               });
             }}
-            onTriggerTestInAppAlert={() =>
+            onTriggerTestInAppAlert={() => {
+              const uLabel = windUnitLabel(preferences.windUnit);
+              const is10m = preferences.windAlertSource !== WindAlertSource.RAW_SENSOR;
+              const srcLabel = is10m ? '10m Adjusted' : 'Raw Sensor';
+              const rawPeakStr = `${formatWindValue(pinnedEffectivePeakGustMph, preferences.windUnit)} ${uLabel}`;
+              const est10mPeakStr = `${formatWindValue(pinnedEffective10mPeakGustMph, preferences.windUnit)} ${uLabel}`;
+              const threshStr = `${formatWindValue(preferences.gustThresholdMph, preferences.windUnit, 0)} ${uLabel}`;
               pushAlert(
                 'test_alert',
                 'watch',
                 'Alert System Verified',
-                `Monitoring gusts ≥ ${formatWindValue(preferences.gustThresholdMph, preferences.windUnit)} ${windUnitLabel(preferences.windUnit)} and lightning ≤ ${preferences.lightningAlertDistanceMi.toFixed(0)} mi.`,
+                is10m
+                  ? `10m Peak Gust ${est10mPeakStr} (Raw ${rawPeakStr}) · Monitoring ${srcLabel} gusts ≥ ${threshStr} and lightning ≤ ${preferences.lightningAlertDistanceMi.toFixed(0)} mi.`
+                  : `Raw Peak Gust ${rawPeakStr} (10m ${est10mPeakStr}) · Monitoring ${srcLabel} gusts ≥ ${threshStr} and lightning ≤ ${preferences.lightningAlertDistanceMi.toFixed(0)} mi.`,
                 0
-              )
-            }
+              );
+            }}
           />
         )}
       </main>

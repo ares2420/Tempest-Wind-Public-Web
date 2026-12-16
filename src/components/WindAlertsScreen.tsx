@@ -25,6 +25,7 @@ import {
   StormTelemetrySummary,
   SurfaceHazardRisk,
   TempestPreferences,
+  WindAlertSource,
   WindTelemetry,
   WindUnit,
 } from '../engine/types';
@@ -164,12 +165,15 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
     alertsEnabled,
     browserNotificationsEnabled,
     severeConvectiveRiskEnabled,
+    windAlertSource,
     gustThresholdMph,
     lightningAlertDistanceMi,
     openTerrainTrim,
     siteCalibration,
     stationConnection,
   } = preferences;
+
+  const is10mAlertSource = windAlertSource !== WindAlertSource.RAW_SENSOR;
 
   const isConfigured = Boolean(
     preferences.personalAccessToken.trim() && stationConnection.deviceId
@@ -274,8 +278,48 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
     stationConnection.timezoneId
   );
 
-  const gustTriggered = alertsEnabled && isLiveData && activePeakGustMph >= gustThresholdMph;
-  const gustProgressPct = Math.min(100, (activePeakGustMph / Math.max(1, gustThresholdMph)) * 100);
+  const stormFallback10mPeakMph = estimateOpenTerrainWind(
+    stormSummary.avgWindMph,
+    stormSummary.committedPeakGustMph,
+    stormSummary.peakGustDirectionDeg,
+    openTerrainTrim,
+    siteCalibration,
+    true
+  ).estPeakGustMph;
+  const summary10mPeakMph =
+    stormSummary.peak10mGustTimestampMs != null
+      ? stormSummary.peak10mGustMph
+      : stormFallback10mPeakMph;
+  const summary10mPeakDirDeg =
+    stormSummary.peak10mGustTimestampMs != null
+      ? stormSummary.peak10mGustDirectionDeg
+      : stormSummary.peakGustDirectionDeg;
+  const summary10mPeakTsMs =
+    stormSummary.peak10mGustTimestampMs ?? stormSummary.peakGustTimestampMs;
+  const active10mPeakIsLive =
+    liveTick.lastUpdatedMs > 0 && liveEst.estPeakGustMph >= summary10mPeakMph;
+  const active10mPeakGustMph = Math.max(liveEst.estPeakGustMph, summary10mPeakMph);
+  const active10mPeakDirDeg = active10mPeakIsLive
+    ? liveTick.peakGustDirectionDeg ?? liveTick.directionDeg
+    : summary10mPeakDirDeg;
+  const active10mPeakTimestampMs = active10mPeakIsLive
+    ? liveTick.peakGustTimestampMs ?? liveTick.lastUpdatedMs
+    : summary10mPeakTsMs;
+  const active10mPeakStamp = formatNwsPeakStamp(
+    active10mPeakDirDeg,
+    active10mPeakTimestampMs,
+    stationConnection.timezoneId
+  );
+
+  const primaryWindowPeakGustMph = is10mAlertSource ? active10mPeakGustMph : activePeakGustMph;
+  const primaryWindowPeakDirDeg = is10mAlertSource ? active10mPeakDirDeg : activePeakDirDeg;
+  const primaryWindowPeakStamp = is10mAlertSource ? active10mPeakStamp : activePeakStamp;
+
+  const gustTriggered = alertsEnabled && isLiveData && primaryWindowPeakGustMph >= gustThresholdMph;
+  const gustProgressPct = Math.min(
+    100,
+    (primaryWindowPeakGustMph / Math.max(1, gustThresholdMph)) * 100
+  );
 
   const lightningTriggered =
     alertsEnabled &&
@@ -283,12 +327,10 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
     stormSummary.closestStrikeMi != null &&
     stormSummary.closestStrikeMi <= lightningAlertDistanceMi;
 
-  // 24h Peak Gust Threshold Log (backfilled from obs_st history + live 3s rapid_wind spikes)
+  // 24h Peak Gust Threshold Log (backfilled from obs_st history + live 3s rapid_wind spikes,
+  // filtered against the active Alert Source: 10m Adjusted by default or Raw Sensor)
   const thresholdGustLog = useMemo(() => {
     const cutoffMs = Date.now() - 24 * 3600_000;
-    const qualifyingSpikes = rapidWindSpikes.filter(
-      (s) => s.timestampMs >= cutoffMs && s.gustMph >= clampedGustMph
-    );
 
     interface GustLogRow {
       id: string;
@@ -299,9 +341,9 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
       source: 'rapid_wind' | 'obs_st';
     }
 
-    const rows: GustLogRow[] = [];
-
-    for (const spike of qualifyingSpikes) {
+    const qualifyingSpikeRows: GustLogRow[] = [];
+    for (const spike of rapidWindSpikes) {
+      if (spike.timestampMs < cutoffMs) continue;
       const est = estimateOpenTerrainWind(
         spike.avgMph,
         spike.gustMph,
@@ -310,7 +352,9 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
         siteCalibration,
         true
       );
-      rows.push({
+      const metricMph = is10mAlertSource ? est.estPeakGustMph : spike.gustMph;
+      if (metricMph < clampedGustMph) continue;
+      qualifyingSpikeRows.push({
         id: `rw_${spike.timestampMs}`,
         timestampMs: spike.timestampMs,
         directionDeg: spike.directionDeg,
@@ -320,14 +364,10 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
       });
     }
 
-    for (const obs of observations24h) {
-      if (obs.timestampMs < cutoffMs || obs.gustMph < clampedGustMph) continue;
-      // Prefer exact second-level rapid_wind timestamp when a live spike matches this 1-minute obs_st bucket
-      const coveredByRapid = qualifyingSpikes.some(
-        (s) => Math.abs(s.timestampMs - obs.timestampMs) <= 55_000 && s.gustMph >= obs.gustMph - 0.5
-      );
-      if (coveredByRapid) continue;
+    const rows: GustLogRow[] = [...qualifyingSpikeRows];
 
+    for (const obs of observations24h) {
+      if (obs.timestampMs < cutoffMs) continue;
       const est = estimateOpenTerrainWind(
         obs.avgMph,
         obs.gustMph,
@@ -336,6 +376,15 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
         siteCalibration,
         true
       );
+      const metricMph = is10mAlertSource ? est.estPeakGustMph : obs.gustMph;
+      if (metricMph < clampedGustMph) continue;
+
+      // Prefer exact second-level rapid_wind timestamp when a live spike matches this 1-minute obs_st bucket
+      const coveredByRapid = qualifyingSpikeRows.some(
+        (s) => Math.abs(s.timestampMs - obs.timestampMs) <= 55_000 && s.rawGustMph >= obs.gustMph - 0.5
+      );
+      if (coveredByRapid) continue;
+
       rows.push({
         id: `obs_${obs.timestampMs}`,
         timestampMs: obs.timestampMs,
@@ -348,7 +397,14 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
 
     rows.sort((a, b) => b.timestampMs - a.timestampMs);
     return rows;
-  }, [observations24h, rapidWindSpikes, clampedGustMph, openTerrainTrim, siteCalibration]);
+  }, [
+    observations24h,
+    rapidWindSpikes,
+    clampedGustMph,
+    openTerrainTrim,
+    siteCalibration,
+    is10mAlertSource,
+  ]);
 
   const formatLocalDateShort = (timestampMs: number): string => {
     const dt = new Date(timestampMs);
@@ -393,7 +449,7 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
 
     const headerLines = [
       `NWS Peak Gust Threshold Report — ${stationLabel}`,
-      `Window: Last 24 Hours | Threshold: >= ${formatWindValue(clampedGustMph, windUnit, 0)} ${uLabel} | Count: ${thresholdGustLog.length}`,
+      `Window: Last 24 Hours | Alert Source: ${is10mAlertSource ? '10m Adjusted' : 'Raw Sensor'} | Threshold: >= ${formatWindValue(clampedGustMph, windUnit, 0)} ${uLabel} | Count: ${thresholdGustLog.length}`,
       `Timezone: ${tzLabel} | Generated: ${formatLocalDateIso(Date.now())} ${formatTimeHMS(Date.now(), stationConnection.timezoneId)}`,
     ];
 
@@ -543,9 +599,14 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
             type="button"
             onClick={() => {
               onTriggerTestAlert();
+              const rawPeakStr = `${formatWindValue(activePeakGustMph, windUnit)} ${uLabel}`;
+              const est10mPeakStr = `${formatWindValue(active10mPeakGustMph, windUnit)} ${uLabel}`;
+              const threshStr = `${formatWindValue(gustThresholdMph, windUnit, 0)} ${uLabel}`;
               sendBrowserNotification({
                 title: 'Tempest Wind Alert Test',
-                body: `Gust threshold (${formatWindValue(gustThresholdMph, windUnit, 0)} ${uLabel}) and lightning radius (${lightningAlertDistanceMi.toFixed(0)} mi) alerts are armed.`,
+                body: is10mAlertSource
+                  ? `10m Peak Gust ${est10mPeakStr} (Raw ${rawPeakStr}) · 10m Adjusted threshold (${threshStr}) and lightning radius (${lightningAlertDistanceMi.toFixed(0)} mi) alerts are armed.`
+                  : `Raw Peak Gust ${rawPeakStr} (10m ${est10mPeakStr}) · Raw Sensor threshold (${threshStr}) and lightning radius (${lightningAlertDistanceMi.toFixed(0)} mi) alerts are armed.`,
                 tag: 'tempest_wind_test_alert',
                 cooldownMs: 0,
                 enabled: browserNotificationsEnabled,
@@ -740,6 +801,53 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
             </span>
           </div>
 
+          {/* Alert Source Toggle: 10m Adjusted (Recommended) | Raw Sensor */}
+          <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+              Alert Source:
+            </span>
+            <div
+              className="inline-flex w-full sm:w-auto p-0.5 rounded-lg bg-white dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B]"
+              role="group"
+              aria-label="Wind Alert Source"
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdatePreferences((prev) => ({
+                    ...prev,
+                    windAlertSource: WindAlertSource.ADJUSTED_10M,
+                  }))
+                }
+                aria-pressed={is10mAlertSource}
+                className={`flex-1 sm:flex-none px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  is10mAlertSource
+                    ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/40'
+                    : 'text-slate-500 dark:text-slate-400 border border-transparent hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                10m Adjusted (Recommended)
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdatePreferences((prev) => ({
+                    ...prev,
+                    windAlertSource: WindAlertSource.RAW_SENSOR,
+                  }))
+                }
+                aria-pressed={!is10mAlertSource}
+                className={`flex-1 sm:flex-none px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  !is10mAlertSource
+                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/40'
+                    : 'text-slate-500 dark:text-slate-400 border border-transparent hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                Raw Sensor
+              </button>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-3 flex flex-col justify-between">
               <div className="text-[10px] uppercase tracking-wider text-slate-500">Threshold</div>
@@ -768,14 +876,42 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
                 </button>
               </div>
             </div>
-            <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-3">
-              <div className="text-[10px] uppercase tracking-wider text-slate-500">Live Gust</div>
+            <div
+              className={`rounded-xl p-3 border transition-colors ${
+                !is10mAlertSource
+                  ? 'bg-amber-500/8 dark:bg-amber-950/25 border-amber-500/45'
+                  : 'bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border-[#E6ECF5] dark:border-[#1E293B]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[10px] uppercase tracking-wider text-slate-500">Live Gust</span>
+                {!is10mAlertSource && (
+                  <span className="text-[9px] font-mono font-bold uppercase text-amber-600 dark:text-amber-400">
+                    Active
+                  </span>
+                )}
+              </div>
               <div className="text-lg font-mono-tabular font-bold text-slate-900 dark:text-slate-100 mt-0.5">
                 {isLiveData ? `${formatWindValue(liveTick.gustMph, windUnit)} ${uLabel}` : '--'}
               </div>
             </div>
-            <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-3">
-              <div className="text-[10px] uppercase tracking-wider text-slate-500">10m Est Gust</div>
+            <div
+              className={`rounded-xl p-3 border transition-colors ${
+                is10mAlertSource
+                  ? 'bg-sky-500/8 dark:bg-sky-950/25 border-sky-500/45'
+                  : 'bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border-[#E6ECF5] dark:border-[#1E293B]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[10px] uppercase tracking-wider text-slate-500">
+                  10m Est Gust
+                </span>
+                {is10mAlertSource && (
+                  <span className="text-[9px] font-mono font-bold uppercase text-sky-600 dark:text-sky-400">
+                    Active
+                  </span>
+                )}
+              </div>
               <div className="text-lg font-mono-tabular font-bold text-sky-600 dark:text-sky-400 mt-0.5">
                 {isLiveData ? `${formatWindValue(liveEst.estPeakGustMph, windUnit)} ${uLabel}` : '--'}
               </div>
@@ -786,9 +922,11 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
           <div>
             <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400 mb-1.5">
               <span>
-                Window Peak:{' '}
+                {is10mAlertSource ? '10m Peak Gust: ' : 'Raw Peak Gust: '}
                 {isLiveData
-                  ? `${formatWindValue(activePeakGustMph, windUnit)} ${uLabel} (${activePeakStamp || degreesToCardinal(activePeakDirDeg)})`
+                  ? is10mAlertSource
+                    ? `${formatWindValue(active10mPeakGustMph, windUnit)} ${uLabel} (Raw ${formatWindValue(activePeakGustMph, windUnit)} ${uLabel}) · ${primaryWindowPeakStamp || degreesToCardinal(primaryWindowPeakDirDeg)}`
+                    : `${formatWindValue(activePeakGustMph, windUnit)} ${uLabel} (10m ${formatWindValue(active10mPeakGustMph, windUnit)} ${uLabel}) · ${primaryWindowPeakStamp || degreesToCardinal(primaryWindowPeakDirDeg)}`
                   : '--'}
               </span>
               <span>{isLiveData ? `${Math.round(gustProgressPct)}% of trigger` : '--'}</span>
@@ -1137,12 +1275,12 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
                   }`}
                 >
                   {isLiveData
-                    ? `${thresholdGustLog.length} ${thresholdGustLog.length === 1 ? 'gust' : 'gusts'} ≥ ${formatWindValue(clampedGustMph, windUnit, 0)} ${uLabel} (24h)`
+                    ? `${thresholdGustLog.length} ${is10mAlertSource ? '10m' : 'raw'} ${thresholdGustLog.length === 1 ? 'gust' : 'gusts'} ≥ ${formatWindValue(clampedGustMph, windUnit, 0)} ${uLabel} (24h)`
                     : '--'}
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-                Every threshold-exceeding gust from 24h obs_st history &amp; live rapid_wind spikes (no 60-min dedup cooldown)
+                Every {is10mAlertSource ? '10m adjusted' : 'raw sensor'} threshold-exceeding gust from 24h obs_st history &amp; live rapid_wind spikes (no 60-min dedup cooldown)
               </p>
             </div>
           </div>

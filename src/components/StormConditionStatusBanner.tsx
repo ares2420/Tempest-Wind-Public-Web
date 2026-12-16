@@ -19,6 +19,7 @@ import {
   SurfaceHazardRisk,
   SynopticPressureRegime,
   ValleyColdPoolStage,
+  WindAlertSource,
   WindTelemetry,
   WindUnit,
 } from '../engine/types';
@@ -29,7 +30,7 @@ import {
   resolveStormConditionLevel,
   resolveSynopticPressureRegime,
 } from '../engine/meteorology';
-import { degreesToCardinal, formatWindValue, windUnitLabel } from '../engine/units';
+import { degreesToCardinal, formatTimeHMS, formatWindValue, windUnitLabel } from '../engine/units';
 
 interface StormConditionStatusBannerProps {
   summary: StormTelemetrySummary;
@@ -38,6 +39,12 @@ interface StormConditionStatusBannerProps {
   todayRainIn?: number;
   effectivePeakGustMph: number;
   effectivePeakDirectionDeg: number;
+  effectivePeakTimestampMs?: number | null;
+  effective10mPeakGustMph?: number;
+  effective10mPeakDirectionDeg?: number;
+  effective10mPeakTimestampMs?: number | null;
+  windAlertSource?: WindAlertSource;
+  timezoneId?: string;
   openTerrainTrim: number;
   rainCalibrationTrim: number;
   gustTriggered: boolean;
@@ -67,6 +74,12 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
   todayRainIn,
   effectivePeakGustMph,
   effectivePeakDirectionDeg,
+  effectivePeakTimestampMs = null,
+  effective10mPeakGustMph,
+  effective10mPeakDirectionDeg,
+  effective10mPeakTimestampMs = null,
+  windAlertSource = WindAlertSource.ADJUSTED_10M,
+  timezoneId = '',
   openTerrainTrim,
   rainCalibrationTrim,
   gustTriggered,
@@ -105,7 +118,18 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
     true
   );
 
+  const is10mAlertSource = windAlertSource !== WindAlertSource.RAW_SENSOR;
+  const resolved10mPeakGustMph = effective10mPeakGustMph ?? estPeak.estPeakGustMph;
+  const resolved10mPeakDirDeg = effective10mPeakDirectionDeg ?? effectivePeakDirectionDeg;
+  const resolved10mPeakTsMs = effective10mPeakTimestampMs ?? effectivePeakTimestampMs;
+  const primaryBannerPeakGustMph = is10mAlertSource ? resolved10mPeakGustMph : effectivePeakGustMph;
+  const primaryBannerPeakDirDeg = is10mAlertSource ? resolved10mPeakDirDeg : effectivePeakDirectionDeg;
+  const primaryBannerPeakTsMs = is10mAlertSource ? resolved10mPeakTsMs : effectivePeakTimestampMs;
+
   const uLabel = windUnitLabel(unit);
+  const rawPeakStr = `${formatWindValue(effectivePeakGustMph, unit)} ${uLabel}`;
+  const est10mPeakStr = `${formatWindValue(resolved10mPeakGustMph, unit)} ${uLabel}`;
+  const threshStr = `${formatWindValue(gustThresholdMph, unit, 0)} ${uLabel}`;
   const rawRainRateInHr = Math.max(0, summary.liveRainRateInHr);
   const calibratedRainRateInHr = calibrateRainRate(rawRainRateInHr, rainCalibrationTrim);
   const resolvedTodayRainIn = Math.max(0, todayRainIn ?? telemetry.rainTodayIn ?? rainEventTotalIn);
@@ -130,12 +154,12 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
     !isActiveSystemBreakCondition &&
     lifecycle.stage === StormSystemLifecycleStage.APPROACHING_SYSTEM;
 
-  // Elevated Wind / Gust Watch: approaching threshold (>= 80% of gust threshold, min 12 mph) or brisk 10m open peak (>= 20 mph)
+  // Elevated Wind / Gust Watch: approaching active alert threshold (>= 80%, min 12 mph)
   const elevatedWindWatchActive =
     hasLiveData &&
     !gustTriggered &&
-    (effectivePeakGustMph >= Math.max(12, gustThresholdMph * 0.8) ||
-      estPeak.estPeakGustMph >= 20.0);
+    (primaryBannerPeakGustMph >= Math.max(12, gustThresholdMph * 0.8) ||
+      (!is10mAlertSource && resolved10mPeakGustMph >= 20.0));
 
   const isTropicalHurricaneForce =
     hasLiveData && tropicalWatch.active && tropicalWatch.severity === 'hurricane_gale';
@@ -328,7 +352,9 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
     }
     if (gustTriggered) {
       reasons.push(
-        `Peak Gust ${formatWindValue(effectivePeakGustMph, unit)} ${uLabel} (≥ ${formatWindValue(gustThresholdMph, unit)} ${uLabel})`
+        is10mAlertSource
+          ? `10m Peak Gust ${est10mPeakStr} (Raw ${rawPeakStr}) exceeded ${threshStr} threshold`
+          : `Raw Peak Gust ${rawPeakStr} (10m ${est10mPeakStr}) exceeded ${threshStr} threshold`
       );
     }
     if (phaseAnalysis.activePhase === PrecipitationPhase.FREEZING_RAIN) {
@@ -390,7 +416,9 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
 
     if (elevatedWindWatchActive) {
       reasons.push(
-        `Elevated Wind Peak ${formatWindValue(effectivePeakGustMph, unit)} ${uLabel} (10m Est ${formatWindValue(estPeak.estPeakGustMph, unit)} ${uLabel})`
+        is10mAlertSource
+          ? `10m Peak Gust ${est10mPeakStr} (Raw ${rawPeakStr}) approaching ${threshStr} threshold`
+          : `Raw Peak Gust ${rawPeakStr} (10m ${est10mPeakStr}) approaching ${threshStr} threshold`
       );
     }
 
@@ -560,19 +588,21 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
           </div>
 
           {hasLiveData && (
-            <div className="flex items-center gap-3 text-[11px] font-mono-tabular shrink-0">
+            <div className="flex items-center gap-2.5 text-[11px] font-mono-tabular shrink-0">
               <div className="flex items-center gap-1">
                 <Wind className="w-3.5 h-3.5 opacity-75 shrink-0" />
                 <span className="whitespace-nowrap">
-                  Peak {formatWindValue(effectivePeakGustMph, unit)} {uLabel}{' '}
-                  {degreesToCardinal(effectivePeakDirectionDeg)}
+                  {is10mAlertSource ? '10m Peak' : 'Raw Peak'}{' '}
+                  {formatWindValue(primaryBannerPeakGustMph, unit)} {uLabel}{' '}
+                  {degreesToCardinal(primaryBannerPeakDirDeg)}
+                  {primaryBannerPeakTsMs != null && primaryBannerPeakTsMs > 0
+                    ? ` @ ${formatTimeHMS(primaryBannerPeakTsMs, timezoneId)}`
+                    : ''}
                 </span>
               </div>
-              {estPeak.effectiveMultiplier > 1.02 && (
-                <span className="hidden md:inline opacity-80 whitespace-nowrap">
-                  10m {formatWindValue(estPeak.estPeakGustMph, unit)} {uLabel}
-                </span>
-              )}
+              <span className="hidden md:inline opacity-80 whitespace-nowrap">
+                {is10mAlertSource ? `(Raw ${rawPeakStr})` : `(10m ${est10mPeakStr})`}
+              </span>
             </div>
           )}
         </div>

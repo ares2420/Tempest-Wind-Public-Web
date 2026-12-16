@@ -6,6 +6,7 @@ import {
   StormInterval,
   StormObservation,
   StormSystemLifecycleStage,
+  WindAlertSource,
   WindUnit,
 } from './types';
 import { calibrateRainRate, estimateOpenTerrainWind } from './calibration';
@@ -70,6 +71,7 @@ export interface BackfillAlertScanParams {
   openTerrainTrim: number;
   rainCalibrationTrim: number;
   gustThresholdMph: number;
+  windAlertSource?: WindAlertSource;
   lightningAlertDistanceMi: number;
   windUnit: WindUnit;
   latitudeDeg: number | null;
@@ -101,6 +103,7 @@ export function scanHistoricalAlertsFromObservations(
     openTerrainTrim,
     rainCalibrationTrim,
     gustThresholdMph,
+    windAlertSource = WindAlertSource.ADJUSTED_10M,
     lightningAlertDistanceMi,
     windUnit,
     latitudeDeg,
@@ -245,30 +248,32 @@ export function scanHistoricalAlertsFromObservations(
     const isHeavyRain = obs.rainRateInHr >= 0.25 || rainSum1h >= 0.40;
     const calRate = calibrateRainRate(obs.rainRateInHr, rainCalibrationTrim);
 
-    // 1. Peak Gust Alert
-    const isPeakGustAlert = obs.gustMph >= gustThresholdMph;
+    // 1. Peak Gust Alert (evaluates 10m Adjusted Gust by default or Raw Sensor when selected)
+    const use10mSource = windAlertSource !== WindAlertSource.RAW_SENSOR;
+    const primaryGustMph = use10mSource ? estOpen.estPeakGustMph : obs.gustMph;
+    const isPeakGustAlert = primaryGustMph >= gustThresholdMph;
+    const cardinal = degreesToCardinal(obs.directionDeg);
+    const rawGustStr = `${formatWindValue(obs.gustMph, windUnit)} ${uLabel}`;
+    const est10mGustStr = `${formatWindValue(estOpen.estPeakGustMph, windUnit)} ${uLabel}`;
+    const threshStr = `${formatWindValue(gustThresholdMph, windUnit, 0)} ${uLabel}`;
+
     if (isPeakGustAlert) {
-      emitEvent(
-        'gust_alert',
-        'warning',
-        'Peak Gust Alert',
-        `Peak gust reached ${formatWindValue(obs.gustMph, windUnit)} ${uLabel} ${degreesToCardinal(obs.directionDeg)} (threshold ${formatWindValue(gustThresholdMph, windUnit)} ${uLabel}).`,
-        ts
-      );
+      const alertMsg = use10mSource
+        ? `10m Peak Gust ${est10mGustStr} (Raw ${rawGustStr}) ${cardinal} exceeded ${threshStr} threshold.`
+        : `Raw Peak Gust ${rawGustStr} (10m ${est10mGustStr}) ${cardinal} exceeded ${threshStr} threshold.`;
+      emitEvent('gust_alert', 'warning', 'Peak Gust Alert', alertMsg, ts);
     }
 
     // 2. Elevated Wind / Gust Watch
     if (
       !isPeakGustAlert &&
-      (obs.gustMph >= Math.max(12, gustThresholdMph * 0.8) || estOpen.estPeakGustMph >= 20.0)
+      (primaryGustMph >= Math.max(12, gustThresholdMph * 0.8) ||
+        (!use10mSource && estOpen.estPeakGustMph >= 20.0))
     ) {
-      emitEvent(
-        'elevated_wind_watch',
-        'watch',
-        'Elevated Wind / Gust Watch',
-        `Elevated gust ${formatWindValue(obs.gustMph, windUnit)} ${uLabel} raw (${formatWindValue(estOpen.estPeakGustMph, windUnit)} ${uLabel} 10m est · ${degreesToCardinal(obs.directionDeg)}).`,
-        ts
-      );
+      const watchMsg = use10mSource
+        ? `10m Peak Gust ${est10mGustStr} (Raw ${rawGustStr}) ${cardinal} approaching ${threshStr} threshold.`
+        : `Raw Peak Gust ${rawGustStr} (10m ${est10mGustStr}) ${cardinal} approaching ${threshStr} threshold.`;
+      emitEvent('elevated_wind_watch', 'watch', 'Elevated Wind / Gust Watch', watchMsg, ts);
     }
 
     // 3. Lightning Proximity Alert
