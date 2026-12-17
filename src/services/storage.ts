@@ -11,9 +11,40 @@ import {
 const STORAGE_KEY = 'tempest_wind_web_prefs_v1';
 const ALERT_LOG_PREFIX = 'tempest_wind_alert_log_v1_';
 const ALERT_DEDUP_COOLDOWN_MS = 60 * 60_000;
+export const EXTENDED_FRONTAL_DEDUP_COOLDOWN_MS = 3 * 60 * 60_000;
 const ALERT_LOG_MAX_EVENTS = 200;
 
 const NON_DEDUP_KEYS = new Set(['test_alert', 'notif_enabled', 'notif_denied']);
+
+const EXTENDED_FRONTAL_COOLDOWN_KEYS = new Set([
+  'frontal_stationary_boundary',
+  'frontal_occluded_front',
+  'frontal_boundary_zone',
+  'occluded_front_passage',
+]);
+
+/**
+ * Applies a 3-hour per-event-type deduplication cooldown specifically to
+ * Frontal Boundary Zone and Occluded Front Passage, while keeping existing
+ * cooldown / zero-cooldown behavior unchanged for Peak Gust, Elevated Wind / Gust Watch,
+ * Squall, Rain, Lightning, and other alerts.
+ */
+export function resolveAlertDedupCooldownMs(
+  eventKey: string,
+  baseCooldownMs = ALERT_DEDUP_COOLDOWN_MS
+): number {
+  if (baseCooldownMs <= 0) return 0;
+  const normalized = eventKey.trim().toLowerCase();
+  if (
+    EXTENDED_FRONTAL_COOLDOWN_KEYS.has(normalized) ||
+    normalized.includes('stationary_boundary') ||
+    normalized.includes('frontal_boundary_zone') ||
+    normalized.includes('occluded_front')
+  ) {
+    return Math.max(baseCooldownMs, EXTENDED_FRONTAL_DEDUP_COOLDOWN_MS);
+  }
+  return baseCooldownMs;
+}
 
 function alertLogKeyForStation(stationKey: string | number | null | undefined): string | null {
   if (stationKey == null || String(stationKey).trim() === '') return null;
@@ -94,9 +125,10 @@ export function mergeAndDeduplicateAlertLog(
   for (const item of combined) {
     if (seenIds.has(item.id)) continue;
     const key = inferAlertEventKey(item);
-    if (!NON_DEDUP_KEYS.has(key) && cooldownMs > 0) {
+    const effectiveCooldownMs = resolveAlertDedupCooldownMs(key, cooldownMs);
+    if (!NON_DEDUP_KEYS.has(key) && effectiveCooldownMs > 0) {
       const prevTs = lastByKey.get(key);
-      if (prevTs != null && item.timestampMs - prevTs < cooldownMs) {
+      if (prevTs != null && item.timestampMs - prevTs < effectiveCooldownMs) {
         continue;
       }
       lastByKey.set(key, item.timestampMs);

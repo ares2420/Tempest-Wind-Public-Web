@@ -131,6 +131,7 @@ export enum StormConditionLevel {
 export enum FrontalRegime {
   NONE = 'NONE',
   APPROACHING_SYSTEM = 'APPROACHING_SYSTEM',
+  RIDGE_RETURN_FLOW = 'RIDGE_RETURN_FLOW',
   COLD_FRONT = 'COLD_FRONT',
   WARM_FRONT = 'WARM_FRONT',
   OCCLUDED_FRONT = 'OCCLUDED_FRONT',
@@ -148,6 +149,7 @@ export enum BoundaryLayerState {
 
 export enum SynopticPressureRegime {
   HIGH_PRESSURE_RIDGE = 'HIGH_PRESSURE_RIDGE',
+  HIGH_PRESSURE_RELAXING = 'HIGH_PRESSURE_RELAXING',
   BROAD_LOW_TROUGH = 'BROAD_LOW_TROUGH',
   NEUTRAL = 'NEUTRAL',
 }
@@ -194,6 +196,8 @@ export interface FrontalBoundaryAnalysis {
 export interface ApproachingSystemAnalysis {
   active: boolean;
   blockedBySolarTide: boolean;
+  highPressureRelaxing?: boolean;
+  isRapidDrop?: boolean;
   pressureDelta3HrInHg: number;
   pressureDelta1HrInHg: number;
   triggerReason: string | null;
@@ -718,6 +722,8 @@ export const EMPTY_FRONTAL_BOUNDARY: FrontalBoundaryAnalysis = {
 export const EMPTY_APPROACHING_SYSTEM: ApproachingSystemAnalysis = {
   active: false,
   blockedBySolarTide: false,
+  highPressureRelaxing: false,
+  isRapidDrop: false,
   pressureDelta3HrInHg: 0,
   pressureDelta1HrInHg: 0,
   triggerReason: null,

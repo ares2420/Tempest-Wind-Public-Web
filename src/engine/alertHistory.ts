@@ -30,7 +30,7 @@ import {
   isValidBarometerInHg,
 } from './meteorology';
 import { degreesToCardinal, formatWindValue, windUnitLabel } from './units';
-import { sanitizeAlertMessage } from '../services/storage';
+import { resolveAlertDedupCooldownMs, sanitizeAlertMessage } from '../services/storage';
 
 export const ALERT_DEDUP_COOLDOWN_MS = 60 * 60_000; // Strict 60-minute deduplication per event type
 export const MAX_PERSISTED_ALERTS = 200;
@@ -132,7 +132,8 @@ export function scanHistoricalAlertsFromObservations(
     timestampMs: number
   ) => {
     const prev = lastTriggeredMs.get(eventKey);
-    if (prev != null && timestampMs - prev < ALERT_DEDUP_COOLDOWN_MS) return;
+    const effectiveCooldownMs = resolveAlertDedupCooldownMs(eventKey, ALERT_DEDUP_COOLDOWN_MS);
+    if (prev != null && timestampMs - prev < effectiveCooldownMs) return;
     lastTriggeredMs.set(eventKey, timestampMs);
     detected.push({
       id: `${eventKey}_${timestampMs}`,
@@ -391,6 +392,7 @@ export function scanHistoricalAlertsFromObservations(
           lastRainTsMs != null ? Math.max(0, (ts - lastRainTsMs) / 60_000) : null;
 
         const approaching = evaluateApproachingSystem({
+          pressureInHg: obs.pressureInHg,
           pressureDelta3HrInHg: pDelta3h,
           pressureDelta1HrInHg: pDelta1h,
           dewPointSpreadF: spreadF,
@@ -487,6 +489,8 @@ export function scanHistoricalAlertsFromObservations(
           siteCalibration,
           isOvercast: isOvercastNow,
           isWetConditions: isWetNow,
+          skyCover: sky,
+          currentPressureInHg: obs.pressureInHg,
           approachingSystem: approaching,
         });
         if (isFrontalPassageRegime(frontal.regime)) {

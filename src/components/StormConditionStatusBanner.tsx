@@ -444,7 +444,7 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
       // Stage 1: Pre-Storm Arrival (strictly 0.00 in rain in past 2h)
       const clearSkyNote =
         !skyCover.isNight && skyCover.clearSkyRatio != null
-          ? ` (${Math.round(skyCover.clearSkyRatio * 100)}% clear-sky)`
+          ? ` (${Math.min(100, Math.max(0, Math.round(skyCover.clearSkyRatio * 100)))}% clear-sky)`
           : '';
       reasons.push(
         `Barometer ${pDelta3hFormatted} inHg/3h (${pDelta1hFormatted} inHg/1h) • Sky ${skyCover.label}${clearSkyNote}${approaching.triggerReason ? ` • ${approaching.triggerReason}` : ''} • Pressure ${telemetry.pressureInHg.toFixed(2)} inHg`
@@ -493,6 +493,8 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
     const synopticTag =
       synopticRegime.regime === SynopticPressureRegime.HIGH_PRESSURE_RIDGE
         ? ` • High-Pressure Ridge (${telemetry.pressureInHg.toFixed(2)} inHg)`
+        : synopticRegime.regime === SynopticPressureRegime.HIGH_PRESSURE_RELAXING
+        ? ` • High Pressure Relaxing (${telemetry.pressureInHg.toFixed(2)} inHg)`
         : synopticRegime.regime === SynopticPressureRegime.BROAD_LOW_TROUGH
         ? ` • Broad Low / Trough (${telemetry.pressureInHg.toFixed(2)} inHg)`
         : '';

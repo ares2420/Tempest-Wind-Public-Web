@@ -70,6 +70,7 @@ import {
   loadAlertHistory,
   loadPreferences,
   mergeAndDeduplicateAlertLog,
+  resolveAlertDedupCooldownMs,
   sanitizeAlertMessage,
   saveAlertHistory,
   savePreferences,
@@ -193,8 +194,9 @@ export default function App() {
       cooldownMs = ALERT_DEDUP_COOLDOWN_MS
     ) => {
       const now = Date.now();
+      const effectiveCooldownMs = resolveAlertDedupCooldownMs(key, cooldownMs);
       const last = alertCooldownRef.current[key] ?? 0;
-      if (cooldownMs > 0 && now - last < cooldownMs) return;
+      if (effectiveCooldownMs > 0 && now - last < effectiveCooldownMs) return;
       alertCooldownRef.current[key] = now;
 
       const id = `${key}_${now}`;
@@ -226,7 +228,7 @@ export default function App() {
         title,
         body: cleanMessage,
         tag: key,
-        cooldownMs,
+        cooldownMs: effectiveCooldownMs,
         enabled: prefsRef.current.browserNotificationsEnabled,
       });
     },
@@ -1383,12 +1385,13 @@ export default function App() {
       );
     }
     if (isFrontalPassageRegime(stormSummary.frontalBoundary.regime)) {
+      const frontalKey = `frontal_${stormSummary.frontalBoundary.regime.toLowerCase()}`;
       pushAlert(
-        `frontal_${stormSummary.frontalBoundary.regime.toLowerCase()}`,
+        frontalKey,
         'watch',
         stormSummary.frontalBoundary.label,
         stormSummary.frontalBoundary.summary,
-        SIXTY_MIN_MS
+        resolveAlertDedupCooldownMs(frontalKey, SIXTY_MIN_MS)
       );
     }
     if (stormSummary.seaLakeBreeze.active) {

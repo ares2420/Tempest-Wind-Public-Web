@@ -17,6 +17,7 @@ import {
   Wind,
 } from 'lucide-react';
 import {
+  FrontalRegime,
   InAppAlert,
   LiveWindTick,
   RapidWindGustSpike,
@@ -1152,6 +1153,8 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
                   : stormSummary.stormLifecycle.stage ===
                     StormSystemLifecycleStage.APPROACHING_SYSTEM
                   ? `Approaching (${stormSummary.pressureDelta3HrInHg.toFixed(2)} inHg/3h)`
+                  : stormSummary.approachingSystem.highPressureRelaxing
+                  ? 'High Pressure Relaxing'
                   : 'Clear'
               }
               active={
@@ -1180,6 +1183,8 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
                   ? stormSummary.frontalBoundary.label
                   : stormSummary.gustyConditions.active
                   ? `Gusty (${stormSummary.gustyConditions.gustFactor.toFixed(1)}×)`
+                  : stormSummary.frontalBoundary.regime === FrontalRegime.RIDGE_RETURN_FLOW
+                  ? 'Ridge Axis / Return Flow'
                   : 'Steady'
               }
               active={
