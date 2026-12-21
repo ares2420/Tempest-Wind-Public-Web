@@ -27,6 +27,7 @@ import {
   SurfaceHazardRisk,
   TempestPreferences,
   ThermalComfortMode,
+  UpperAirColumnData,
   ValleyColdPoolStage,
   WindAlertSource,
   WindRoseMetric,
@@ -80,6 +81,7 @@ interface DashboardScreenProps {
   rolling1hPeak: Rolling1hPeakGustSummary;
   recentSamples: WindSample[];
   stormSummary: StormTelemetrySummary;
+  upperAirData?: UpperAirColumnData | null;
   streamStatus: StreamStatus;
   dashboardRollingRosePoints: HistoryPoint[];
   dashboardRoseWindow: RollingWindWindow;
@@ -118,6 +120,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   rolling1hPeak,
   recentSamples,
   stormSummary,
+  upperAirData = null,
   streamStatus,
   dashboardRollingRosePoints,
   dashboardRoseWindow,
@@ -254,6 +257,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         relativeHumidityPct: telemetry.relativeHumidityPct,
         skyCover,
         siteCalibration,
+        upperAirData,
       }),
     [
       telemetry,
@@ -264,6 +268,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       stormSummary,
       dashboardRain12HrIn,
       siteCalibration,
+      upperAirData,
     ]
   );
 

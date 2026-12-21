@@ -15,6 +15,7 @@ import {
   StormSystemLifecycleStage,
   StreamStatus,
   TempestPreferences,
+  UpperAirColumnData,
   ValleyColdPoolStage,
   WindAlertSource,
   WindSample,
@@ -80,6 +81,7 @@ import {
   requestBrowserNotificationPermission,
   sendBrowserNotification,
 } from './services/notifications';
+import { fetchUpperAirColumn, getCachedUpperAirColumn } from './services/upperAir';
 import { StormConditionStatusBanner } from './components/StormConditionStatusBanner';
 import { DashboardScreen } from './components/DashboardScreen';
 import { HistoryScreen } from './components/HistoryScreen';
@@ -111,6 +113,13 @@ export default function App() {
   const [lastPrecipOnsetMs, setLastPrecipOnsetMs] = useState<number | null>(null);
   const [streamStatus, setStreamStatus] = useState<StreamStatus>({ kind: 'unconfigured' });
   const [isStormLoading, setIsStormLoading] = useState(false);
+  const [upperAirData, setUpperAirData] = useState<UpperAirColumnData | null>(() =>
+    getCachedUpperAirColumn(
+      preferences.stationConnection.latitudeDeg,
+      preferences.stationConnection.longitudeDeg,
+      true
+    )
+  );
 
   // Dashboard & Storm Center controls
   const [dashboardRoseWindow, setDashboardRoseWindow] = useState<RollingWindWindow>(
@@ -155,6 +164,39 @@ export default function App() {
     }
     savePreferences(preferences);
   }, [preferences]);
+
+  // Fetch & cache Open-Meteo 850/925 hPa upper-air column temperatures & freezing level for active station GPS
+  useEffect(() => {
+    const lat = preferences.stationConnection.latitudeDeg;
+    const lon = preferences.stationConnection.longitudeDeg;
+    if (lat == null || lon == null || !Number.isFinite(lat) || !Number.isFinite(lon)) {
+      setUpperAirData(null);
+      return;
+    }
+
+    let cancelled = false;
+    const cached = getCachedUpperAirColumn(lat, lon, true);
+    if (cached) {
+      setUpperAirData(cached);
+    }
+
+    const loadUpperAir = async (force = false) => {
+      const data = await fetchUpperAirColumn(lat, lon, force);
+      if (!cancelled && data) {
+        setUpperAirData(data);
+      }
+    };
+
+    void loadUpperAir(false);
+    const intervalId = window.setInterval(() => {
+      void loadUpperAir(true);
+    }, 20 * 60 * 1000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [preferences.stationConnection.latitudeDeg, preferences.stationConnection.longitudeDeg]);
 
   // Reload station-specific alert log from localStorage whenever the connected Station ID changes
   useEffect(() => {
@@ -1183,6 +1225,7 @@ export default function App() {
         relativeHumidityPct: telemetry.relativeHumidityPct,
         skyCover: pinnedSkyCover,
         siteCalibration: preferences.siteCalibration,
+        upperAirData,
       }),
     [
       telemetry,
@@ -1194,6 +1237,7 @@ export default function App() {
       pinnedEst10mAvgMph,
       pinnedSkyCover,
       preferences.siteCalibration,
+      upperAirData,
     ]
   );
 
@@ -1770,6 +1814,7 @@ export default function App() {
             rolling1hPeak={rolling1hPeak}
             recentSamples={recentSamples}
             stormSummary={stormSummary}
+            upperAirData={upperAirData}
             streamStatus={streamStatus}
             dashboardRollingRosePoints={dashboardRollingRosePoints}
             dashboardRoseWindow={dashboardRoseWindow}
@@ -1842,6 +1887,7 @@ export default function App() {
             preferences={preferences}
             telemetry={telemetry}
             stormSummary={stormSummary}
+            upperAirData={upperAirData}
             isPressureFallWatchActive={isPressureFallWatchActive}
             isLoading={isStormLoading}
             onSelectInterval={handleSelectStormInterval}
@@ -1861,6 +1907,7 @@ export default function App() {
             telemetry={telemetry}
             liveTick={liveTick}
             stormSummary={stormSummary}
+            upperAirData={upperAirData}
             observations24h={observations24h}
             rapidWindSpikes={rapidWindSpikes}
             isPressureFallWatchActive={isPressureFallWatchActive}
@@ -1906,6 +1953,7 @@ export default function App() {
               elevationLookupAttemptedRef.current = null;
               setPreferences((prev) => clearStoredCredentials(prev));
               setTelemetry(EMPTY_TELEMETRY);
+              setUpperAirData(null);
               setObservations24h([]);
               setRapidWindSpikes([]);
               setRecentSamples([]);

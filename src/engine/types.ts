@@ -572,6 +572,14 @@ export interface SkyCoverEstimate {
   clearSkyWm2?: number;
 }
 
+export interface UpperAirColumnData {
+  temp850hPaF: number;
+  temp925hPaF: number;
+  freezingLevelFt: number;
+  timestampMs: number;
+  fetchedAtMs: number;
+}
+
 export interface PrecipitationPhaseAnalysis {
   activePhase: PrecipitationPhase;
   label: string;
@@ -598,6 +606,8 @@ export interface PrecipitationPhaseAnalysis {
   surfaceHazard: SurfaceHazardRisk;
   lakeEffectSnowRisk?: boolean;
   lakeEffectSnowSummary?: string | null;
+  upperAirData?: UpperAirColumnData | null;
+  upperAirSummaryLine?: string | null;
   rationale: string;
   transitionForecast: string;
 }

@@ -26,6 +26,7 @@ import {
   StormTelemetrySummary,
   SurfaceHazardRisk,
   TempestPreferences,
+  UpperAirColumnData,
   WindAlertSource,
   WindTelemetry,
   WindUnit,
@@ -58,6 +59,7 @@ interface WindAlertsScreenProps {
   telemetry: WindTelemetry;
   liveTick: LiveWindTick;
   stormSummary: StormTelemetrySummary;
+  upperAirData?: UpperAirColumnData | null;
   observations24h: StormObservation[];
   rapidWindSpikes: RapidWindGustSpike[];
   isPressureFallWatchActive: boolean;
@@ -147,6 +149,7 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
   telemetry,
   liveTick,
   stormSummary,
+  upperAirData = null,
   observations24h,
   rapidWindSpikes,
   isPressureFallWatchActive,
@@ -260,8 +263,17 @@ export const WindAlertsScreen: React.FC<WindAlertsScreenProps> = ({
         relativeHumidityPct: telemetry.relativeHumidityPct,
         skyCover,
         siteCalibration,
+        upperAirData,
       }),
-    [telemetry, liveTick.gustMph, stormSummary, liveEst.estSustainedMph, skyCover, siteCalibration]
+    [
+      telemetry,
+      liveTick.gustMph,
+      stormSummary,
+      liveEst.estSustainedMph,
+      skyCover,
+      siteCalibration,
+      upperAirData,
+    ]
   );
 
   const activePeakGustMph = Math.max(liveTick.gustMph, stormSummary.committedPeakGustMph);

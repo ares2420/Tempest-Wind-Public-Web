@@ -20,6 +20,7 @@ import {
   SurfaceHazardRisk,
   SynopticPressureRegime,
   TempestPreferences,
+  UpperAirColumnData,
   ValleyColdPoolStage,
   WindAlertSource,
   WindRoseMetric,
@@ -49,6 +50,7 @@ interface StormCenterScreenProps {
   preferences: TempestPreferences;
   telemetry: WindTelemetry;
   stormSummary: StormTelemetrySummary;
+  upperAirData?: UpperAirColumnData | null;
   isPressureFallWatchActive: boolean;
   isLoading?: boolean;
   onSelectInterval: (interval: StormInterval) => void;
@@ -123,6 +125,7 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
   preferences,
   telemetry,
   stormSummary,
+  upperAirData = null,
   isPressureFallWatchActive,
   isLoading = false,
   onSelectInterval,
@@ -245,8 +248,9 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
         relativeHumidityPct: telemetry.relativeHumidityPct,
         skyCover,
         siteCalibration,
+        upperAirData,
       }),
-    [telemetry, stormSummary, estLive10mAvgMph, skyCover, siteCalibration]
+    [telemetry, stormSummary, estLive10mAvgMph, skyCover, siteCalibration, upperAirData]
   );
 
   const estStormPeak = estimateOpenTerrainWind(
@@ -1018,6 +1022,11 @@ export const StormCenterScreen: React.FC<StormCenterScreenProps> = ({
                 : surfaceHazardCompactLabel(phaseAnalysis.surfaceHazard)}
             </span>
           </div>
+          {isLive && phaseAnalysis.upperAirSummaryLine && (
+            <div className="mb-1.5 text-[11px] font-mono-tabular font-medium text-slate-600 dark:text-slate-300">
+              {phaseAnalysis.upperAirSummaryLine}
+            </div>
+          )}
           <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-200">
             {phaseTransitionNarrative}
           </p>

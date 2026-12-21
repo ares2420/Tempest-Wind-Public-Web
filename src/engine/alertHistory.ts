@@ -59,7 +59,7 @@ function formatPrecipLabel(
     default: {
       if (potentialLabel === 'Pure Rain') return 'Rain';
       if (potentialLabel === 'Snow / Freezing Profile') return 'Snow';
-      if (potentialLabel === 'Wintry Mix / Sleet Risk') return 'Wintry Mix';
+      if (potentialLabel.startsWith('Wintry Mix')) return 'Wintry Mix';
       return potentialLabel || 'Rain';
     }
   }

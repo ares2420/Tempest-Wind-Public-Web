@@ -43,6 +43,7 @@ import {
   StormTelemetrySummary,
   SurfaceHazardRisk,
   SynopticPressureRegime,
+  UpperAirColumnData,
   ThermalComfortIndex,
   ThermalComfortMode,
   TropicalStormWatchAnalysis,
@@ -437,7 +438,7 @@ export function formatPrecipTypeBannerLabel(phaseAnalysis: PrecipitationPhaseAna
       const pot = phaseAnalysis.potentialPhaseLabel;
       if (pot === 'Pure Rain') return 'Rain';
       if (pot === 'Snow / Freezing Profile') return 'Snow';
-      if (pot === 'Wintry Mix / Sleet Risk') return 'Wintry Mix';
+      if (pot.startsWith('Wintry Mix')) return 'Wintry Mix';
       return pot || 'Rain';
     }
   }
@@ -2184,6 +2185,7 @@ export function classifyPrecipitationPhase(params: {
   relativeHumidityPct?: number;
   skyCover?: SkyCoverEstimate;
   siteCalibration?: SiteCalibrationConfig;
+  upperAirData?: UpperAirColumnData | null;
 }): PrecipitationPhaseAnalysis {
   const {
     airTempF,
@@ -2211,6 +2213,7 @@ export function classifyPrecipitationPhase(params: {
     solarRadiationWm2,
     skyCover,
     siteCalibration = DEFAULT_SITE_CALIBRATION,
+    upperAirData = null,
   } = params;
 
   const spreadF = Math.max(0, airTempF - dewPointF);
@@ -2364,16 +2367,66 @@ export function classifyPrecipitationPhase(params: {
     surfaceHazard = SurfaceHazardRisk.FROST;
   }
 
+  // Upper-Air 850 hPa / 925 hPa & Freezing Level verification (Open-Meteo) with surface-trend offline fallback
+  const hasUpperAir =
+    upperAirData != null &&
+    Number.isFinite(upperAirData.temp850hPaF) &&
+    Number.isFinite(upperAirData.temp925hPaF) &&
+    Number.isFinite(upperAirData.freezingLevelFt);
+  const maxAloftF = hasUpperAir
+    ? Math.max(upperAirData.temp850hPaF, upperAirData.temp925hPaF)
+    : null;
+  const isSurfaceSubFreezing = airTempF <= 32.0 || wetBulbTempF <= 32.0;
+
+  const isUpperAirPureSubFreezing =
+    hasUpperAir &&
+    isSurfaceSubFreezing &&
+    upperAirData.temp850hPaF <= 32.0 &&
+    upperAirData.temp925hPaF <= 32.0;
+  const isUpperAirMarginalWarmNose =
+    hasUpperAir &&
+    isSurfaceSubFreezing &&
+    maxAloftF != null &&
+    maxAloftF > 32.0 &&
+    maxAloftF <= 35.5;
+  const isUpperAirStrongWarmNose =
+    hasUpperAir && isSurfaceSubFreezing && maxAloftF != null && maxAloftF > 35.5;
+
+  const upperAirSummaryLine = (() => {
+    if (!hasUpperAir || maxAloftF == null) return null;
+    const avgAloftF = (upperAirData.temp850hPaF + upperAirData.temp925hPaF) / 2;
+    const estSlrLabel =
+      maxAloftF > 35.5
+        ? isSurfaceSubFreezing
+          ? 'Glaze (Ice)'
+          : 'N/A (Rain)'
+        : maxAloftF > 32.0
+        ? 'Wintry Mix'
+        : avgAloftF <= 16.0
+        ? '15:1'
+        : avgAloftF <= 20.0
+        ? '14:1'
+        : avgAloftF <= 24.0
+        ? '13:1'
+        : avgAloftF <= 28.0
+        ? '12:1'
+        : '10:1';
+    return `Aloft (850/925): ${upperAirData.temp850hPaF.toFixed(1)}°/${upperAirData.temp925hPaF.toFixed(1)}°F • Frz Lvl: ${Math.max(0, Math.round(upperAirData.freezingLevelFt)).toLocaleString()} ft • Est. SLR: ${estSlrLabel}`;
+  })();
+
   // Refined Cold-Pool P-Type Warm-Nose Gate:
-  // Only escalate sub-freezing cold pools (Air Temp <= 32.0°F) to Freezing Rain / Glaze when paired
-  // with falling barometric pressure (<= -0.03 inHg/3h or <= -0.02 inHg/1h) OR active warm-air /
-  // moisture advection (Dew Point rising >= +2.0°F/3h or warming toward 32°F under E/NE/SE damming flow).
+  // When Open-Meteo 850/925 hPa upper-air data is available and surface is sub-freezing,
+  // verify actual column temperatures directly. Otherwise fall back to the surface-trend heuristic.
   const isDammingFlow = isAngleInSector(windDirectionDeg, 22.5, 157.5); // NNE / NE / E / SE
   const hasFallingPressure = pressureDelta3HrInHg <= -0.03 || pressureDelta1HrInHg <= -0.02;
   const hasWarmMoistAdvection =
     dewPointDelta3HrF >= 2.0 ||
     (isDammingFlow && tempDelta3HrF >= 1.5 && airTempF <= 32.0 && airTempF >= 24.0);
-  const warmNoseGateOpen = hasFallingPressure || hasWarmMoistAdvection;
+  const surfaceWarmNoseHeuristicOpen = hasFallingPressure || hasWarmMoistAdvection;
+  const warmNoseGateOpen =
+    hasUpperAir && isSurfaceSubFreezing
+      ? isUpperAirMarginalWarmNose || isUpperAirStrongWarmNose
+      : surfaceWarmNoseHeuristicOpen;
 
   const coldPoolTrappingActive =
     basin.enabled &&
@@ -2425,7 +2478,20 @@ export function classifyPrecipitationPhase(params: {
   let isWintryPotential = false;
   let isFreezingPotential = false;
 
-  if (
+  if (isUpperAirStrongWarmNose) {
+    potentialPhaseLabel = 'Freezing Rain / Glaze';
+    isWintryPotential = true;
+    isFreezingPotential = true;
+  } else if (isUpperAirMarginalWarmNose) {
+    potentialPhaseLabel = 'Wintry Mix (Snow / Sleet / Freezing Rain)';
+    isWintryPotential = true;
+    isFreezingPotential = true;
+  } else if (isUpperAirPureSubFreezing) {
+    potentialPhaseLabel = 'Snow / Freezing Profile';
+    isWintryPotential = true;
+    isFreezingPotential = true;
+  } else if (
+    !hasUpperAir &&
     airTempF <= 32.0 &&
     warmNoseGateOpen &&
     (coldPoolTrappingActive || wetBulbTempF > 32.0 || isDammingFlow)
@@ -2459,12 +2525,22 @@ export function classifyPrecipitationPhase(params: {
   const buildTransitionForecast = (): string => {
     const sentences: string[] = [];
 
-    if (potentialPhaseLabel === 'Freezing Rain / Glaze') {
+    if (isUpperAirStrongWarmNose && maxAloftF != null && upperAirData) {
+      sentences.push(
+        `Warm nose aloft (${maxAloftF.toFixed(1)}°F > 32°F) is overrunning the ${
+          isColdPoolActive || basin.enabled ? 'trapped valley cold pool' : 'sub-freezing surface layer'
+        } (${airTempF.toFixed(1)}°F, Wet Bulb ${wetBulbTempF.toFixed(1)}°F), creating high glaze/black-ice risk if precipitation arrives before surface air mixes out — snow is unlikely unless 925 hPa cools below 35°F.`
+      );
+    } else if (isUpperAirMarginalWarmNose && maxAloftF != null && upperAirData) {
+      sentences.push(
+        `Marginal warm nose aloft (${maxAloftF.toFixed(1)}°F) over sub-freezing surface (${airTempF.toFixed(1)}°F, Wet Bulb ${wetBulbTempF.toFixed(1)}°F) favors Wintry Mix (Snow / Sleet / Freezing Rain); dynamic wet-bulb cooling in heavier bands can flip mix to wet snow.`
+      );
+    } else if (potentialPhaseLabel === 'Freezing Rain / Glaze') {
       sentences.push(
         `Sub-freezing cold pool (${airTempF.toFixed(1)}°F) with active warm-nose / overrunning signature (${hasFallingPressure ? `falling ${pressureDelta3HrInHg.toFixed(2)} inHg/3h` : 'warm-air/moisture advection'}) creates Freezing Rain / Glaze hazard.`
       );
     } else if (potentialPhaseLabel === 'Snow / Freezing Profile') {
-      if (airTempF <= 32.0 && !warmNoseGateOpen && !isActivePrecip) {
+      if ((isUpperAirPureSubFreezing || airTempF <= 32.0) && !warmNoseGateOpen && !isActivePrecip) {
         sentences.push(
           `Clear / steady-pressure sub-freezing column (Air ${airTempF.toFixed(1)}°F, Wet Bulb ${wetBulbTempF.toFixed(1)}°F) supports frost/freeze or snow profile — no warm-nose glaze advection detected.`
         );
@@ -2473,7 +2549,7 @@ export function classifyPrecipitationPhase(params: {
           `Sub-freezing column (Air ${airTempF.toFixed(1)}°F, Wet Bulb ${wetBulbTempF.toFixed(1)}°F) supports snow or frozen accumulation with black-ice hazard on untreated surfaces.`
         );
       }
-    } else if (potentialPhaseLabel === 'Wintry Mix / Sleet Risk') {
+    } else if (potentialPhaseLabel.startsWith('Wintry Mix')) {
       sentences.push(
         `Marginal wintry profile (Air ${airTempF.toFixed(1)}°F, Wet Bulb ${wetBulbTempF.toFixed(1)}°F). Evaporative cooling potential (ΔT ${deltaTF.toFixed(1)}°F) can pull near-surface temperatures toward freezing during heavier bursts.`
       );
@@ -2552,7 +2628,11 @@ export function classifyPrecipitationPhase(params: {
   // DRY STATE
   if (!isActivePrecip) {
     const rationale =
-      surfaceHazard === SurfaceHazardRisk.BLACK_ICE
+      isUpperAirStrongWarmNose && maxAloftF != null
+        ? `Warm nose aloft (${maxAloftF.toFixed(1)}°F) overrunning sub-freezing surface (${airTempF.toFixed(1)}°F) — Freezing Rain / Glaze profile`
+        : isUpperAirMarginalWarmNose && maxAloftF != null
+        ? `Marginal warm nose aloft (${maxAloftF.toFixed(1)}°F) over sub-freezing surface (${airTempF.toFixed(1)}°F) — Wintry Mix profile`
+        : surfaceHazard === SurfaceHazardRisk.BLACK_ICE
         ? `Sub-freezing surface (${airTempF.toFixed(1)}°F) over recent moisture (${rainAccum12HrIn.toFixed(2)} in / 12h)`
         : surfaceHazard === SurfaceHazardRisk.FROST
         ? isColdPoolActive
@@ -2594,6 +2674,8 @@ export function classifyPrecipitationPhase(params: {
       surfaceHazard,
       lakeEffectSnowRisk,
       lakeEffectSnowSummary,
+      upperAirData: hasUpperAir ? upperAirData : null,
+      upperAirSummaryLine,
       rationale,
       transitionForecast,
     };
@@ -2622,11 +2704,48 @@ export function classifyPrecipitationPhase(params: {
     cloudBaseFt,
     lakeEffectSnowRisk,
     lakeEffectSnowSummary,
+    upperAirData: hasUpperAir ? upperAirData : null,
+    upperAirSummaryLine,
     transitionForecast,
   };
 
-  // Warm-Nose Gate strictly required for Freezing Rain / Glaze
+  // Upper-air verified column checks for sub-freezing surface
+  if (isUpperAirStrongWarmNose && maxAloftF != null) {
+    return {
+      ...baseFields,
+      activePhase: PrecipitationPhase.FREEZING_RAIN,
+      label: 'Freezing Rain / Glaze',
+      shortLabel: 'FZRA',
+      surfaceHazard: SurfaceHazardRisk.BLACK_ICE,
+      rationale: `Sub-freezing surface (${airTempF.toFixed(1)}°F) beneath ${maxAloftF.toFixed(1)}°F warm nose aloft (Tw ${wetBulbTempF.toFixed(1)}°F) — high glaze risk`,
+    };
+  }
+
+  if (isUpperAirMarginalWarmNose && maxAloftF != null) {
+    return {
+      ...baseFields,
+      activePhase: PrecipitationPhase.WINTRY_MIX,
+      label: 'Wintry Mix',
+      shortLabel: 'MIX',
+      surfaceHazard: SurfaceHazardRisk.BLACK_ICE,
+      rationale: `Marginal warm nose aloft (${maxAloftF.toFixed(1)}°F) over sub-freezing surface (${airTempF.toFixed(1)}°F · Tw ${wetBulbTempF.toFixed(1)}°F) — dynamic cooling in heavier bands can flip mix to wet snow`,
+    };
+  }
+
+  if (isUpperAirPureSubFreezing && upperAirData) {
+    return {
+      ...baseFields,
+      activePhase: PrecipitationPhase.SNOW,
+      label: 'Snow',
+      shortLabel: 'SNOW',
+      surfaceHazard: SurfaceHazardRisk.BLACK_ICE,
+      rationale: `Pure sub-freezing column (Air ${airTempF.toFixed(1)}°F · Wet-Bulb ${wetBulbTempF.toFixed(1)}°F · 850/925 hPa ${upperAirData.temp850hPaF.toFixed(1)}°/${upperAirData.temp925hPaF.toFixed(1)}°F)`,
+    };
+  }
+
+  // Offline fallback: Warm-Nose Gate strictly required for Freezing Rain / Glaze
   if (
+    !hasUpperAir &&
     airTempF <= 32.0 &&
     warmNoseGateOpen &&
     (coldPoolTrappingActive || wetBulbTempF > 32.0 || isDammingFlow)
