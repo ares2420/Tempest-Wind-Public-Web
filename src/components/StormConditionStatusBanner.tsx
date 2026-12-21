@@ -32,8 +32,20 @@ import {
 } from '../engine/meteorology';
 import { degreesToCardinal, formatTimeHMS, formatWindValue, windUnitLabel } from '../engine/units';
 
+export interface Rolling30mPeakGust {
+  est10mPeakGustMph: number;
+  rawGustFor10mPeakMph: number;
+  est10mPeakDirectionDeg: number;
+  est10mPeakTimestampMs: number | null;
+  rawPeakGustMph: number;
+  est10mForRawPeakMph: number;
+  rawPeakDirectionDeg: number;
+  rawPeakTimestampMs: number | null;
+}
+
 interface StormConditionStatusBannerProps {
   summary: StormTelemetrySummary;
+  recent60mSummary?: StormTelemetrySummary;
   phaseAnalysis: PrecipitationPhaseAnalysis;
   rainEventTotalIn: number;
   todayRainIn?: number;
@@ -43,6 +55,12 @@ interface StormConditionStatusBannerProps {
   effective10mPeakGustMph?: number;
   effective10mPeakDirectionDeg?: number;
   effective10mPeakTimestampMs?: number | null;
+  rolling30mPeak?: Rolling30mPeakGust;
+  liveFeelsLikeTempF?: number;
+  liveAvgWindMph?: number;
+  liveEst10mAvgWindMph?: number;
+  liveWindDirectionDeg?: number;
+  alertsEnabled?: boolean;
   windAlertSource?: WindAlertSource;
   timezoneId?: string;
   openTerrainTrim: number;
@@ -69,6 +87,7 @@ interface CoActivePill {
 
 export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProps> = ({
   summary,
+  recent60mSummary,
   phaseAnalysis,
   rainEventTotalIn,
   todayRainIn,
@@ -78,6 +97,12 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
   effective10mPeakGustMph,
   effective10mPeakDirectionDeg,
   effective10mPeakTimestampMs = null,
+  rolling30mPeak,
+  liveFeelsLikeTempF,
+  liveAvgWindMph,
+  liveEst10mAvgWindMph,
+  liveWindDirectionDeg,
+  alertsEnabled = true,
   windAlertSource = WindAlertSource.ADJUSTED_10M,
   timezoneId = '',
   openTerrainTrim,
@@ -501,17 +526,155 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
     primaryDetail = `${skyCover.label} · ${telemetry.airTempF.toFixed(1)}°F · ${telemetry.pressureInHg.toFixed(2)} inHg (${telemetry.pressureTrend}) · ${phaseAnalysis.boundaryLayerLabel}${synopticTag}`;
   }
 
-  // Append co-active surface hazards & fog directly into the marquee subtext when not already stated
-  const appendedExtras = coActiveSubtextParts.filter(
-    (part) => !primaryDetail.toLowerCase().includes(part.slice(0, 14).toLowerCase())
-  );
-  const fullMarqueeText =
-    appendedExtras.length > 0
-      ? `${primaryDetail} • ${appendedExtras.join(' • ')}`
-      : primaryDetail;
+  // Build continuous additive chained marquee across ALL active alert categories
+  // (deduplicated to 1 entry per category, using 30m rolling peak for wind gusts) + LIVE slot.
+  const fullMarqueeText = (() => {
+    if (!hasLiveData) {
+      return primaryDetail;
+    }
 
-  // Consistent reading velocity (~4.5 chars/sec) with comfortable bounds
-  const marqueeDurationSec = Math.max(16, Math.min(46, Math.round(fullMarqueeText.length * 0.22)));
+    const marqueeSlots: string[] = [];
+
+    // Slot 1 (if active): HIGH WIND ALERT (30m Peak)
+    const peak30m10mMph = rolling30mPeak
+      ? rolling30mPeak.est10mPeakGustMph
+      : resolved10mPeakGustMph;
+    const peak30mRawFor10mMph = rolling30mPeak
+      ? rolling30mPeak.rawGustFor10mPeakMph
+      : effectivePeakGustMph;
+    const peak30mRawMph = rolling30mPeak
+      ? rolling30mPeak.rawPeakGustMph
+      : effectivePeakGustMph;
+    const peak30m10mForRawMph = rolling30mPeak
+      ? rolling30mPeak.est10mForRawPeakMph
+      : resolved10mPeakGustMph;
+    const peak30mTsMs = is10mAlertSource
+      ? rolling30mPeak?.est10mPeakTimestampMs ?? primaryBannerPeakTsMs
+      : rolling30mPeak?.rawPeakTimestampMs ?? primaryBannerPeakTsMs;
+    const active30mGustMph = is10mAlertSource ? peak30m10mMph : peak30mRawMph;
+    const is30mWindAlertActive =
+      alertsEnabled && active30mGustMph >= gustThresholdMph && active30mGustMph > 0;
+
+    if (is30mWindAlertActive) {
+      const timeStampSuffix =
+        peak30mTsMs != null && peak30mTsMs > 0
+          ? ` @ ${formatTimeHMS(peak30mTsMs, timezoneId)}`
+          : '';
+      if (is10mAlertSource) {
+        marqueeSlots.push(
+          `HIGH WIND ALERT (30m Peak): 10m Gust ${formatWindValue(peak30m10mMph, unit)} ${uLabel} (Raw ${formatWindValue(peak30mRawFor10mMph, unit)}) > ${threshStr}${timeStampSuffix}`
+        );
+      } else {
+        marqueeSlots.push(
+          `HIGH WIND ALERT (30m Peak): Raw Gust ${formatWindValue(peak30mRawMph, unit)} ${uLabel} (10m ${formatWindValue(peak30m10mForRawMph, unit)}) > ${threshStr}${timeStampSuffix}`
+        );
+      }
+    }
+
+    // Slot 2 (if active within 60m): SQUALL / FRONTAL
+    const recent60m = recent60mSummary ?? summary;
+    const squallFrontalParts: string[] = [];
+    if (recent60m.severeConvective.active) {
+      squallFrontalParts.push('Elevated Tornadic Risk (Check NWS)');
+    }
+    if (recent60m.squallLine.active) {
+      squallFrontalParts.push('Squall Line / Gust Front');
+    }
+    if (recent60m.gustyConditions.lowLevelShearWatchActive) {
+      squallFrontalParts.push('Low-Level Shear Watch');
+    } else if (recent60m.gustyConditions.active) {
+      squallFrontalParts.push(`Gusty (${recent60m.gustyConditions.gustFactor.toFixed(1)}x)`);
+    }
+    if (isFrontalPassageRegime(recent60m.frontalBoundary.regime)) {
+      squallFrontalParts.push(
+        `${recent60m.frontalBoundary.label} (${recent60m.frontalBoundary.fromCardinal}→${recent60m.frontalBoundary.toCardinal})`
+      );
+    }
+    if (recent60m.seaLakeBreeze.active) {
+      squallFrontalParts.push('Sea / Lake Breeze Front');
+    }
+    if (recent60m.downslopeWarming.active) {
+      squallFrontalParts.push('Downslope Warming (Foehn / Chinook)');
+    }
+    if (squallFrontalParts.length > 0) {
+      marqueeSlots.push(`SQUALL / FRONTAL: ${squallFrontalParts.join(' / ')}`);
+    }
+
+    // Slot 3 (if active): SYSTEM / PRESSURE
+    let systemPressureStatus: string | null = null;
+    if (tropicalWatch.active) {
+      systemPressureStatus = `Tropical / Rapid-Deepening Watch (${telemetry.pressureInHg.toFixed(2)} inHg, ${pDelta3hFormatted} inHg/3h)`;
+    } else if (isActiveSystemBreakCondition) {
+      systemPressureStatus = `Active System • Break in Precip (${telemetry.pressureInHg.toFixed(2)} inHg, ${pDelta3hFormatted} inHg/3h)`;
+    } else if (isApproachingSystemCondition) {
+      systemPressureStatus = `Approaching System (${pDelta3hFormatted} inHg/3h${approaching.triggerReason ? `, ${approaching.triggerReason}` : ''})`;
+    } else if (pressureFallWatchActive && !lifecycle.isCleanDeparture) {
+      systemPressureStatus = `Pressure Fall Watch (${pDelta3hFormatted} inHg/3h)`;
+    }
+    if (systemPressureStatus) {
+      marqueeSlots.push(`SYSTEM / PRESSURE: ${systemPressureStatus}`);
+    }
+
+    // Slot 4 (if active): PRECIP / SURFACE HAZARD
+    const precipHazardParts: string[] = [];
+    if (lightningTriggered && summary.closestStrikeMi != null) {
+      precipHazardParts.push(`Lightning ${summary.closestStrikeMi.toFixed(1)} mi`);
+    }
+    if (summary.heavyRainWatchActive) {
+      precipHazardParts.push(`Heavy Rain (${rawRainRateInHr.toFixed(2)} in/hr)`);
+    } else if (isActivePrecipCondition) {
+      precipHazardParts.push(
+        `${precipTypeLabel} (${rawRainRateInHr.toFixed(2)} in/hr, Today ${resolvedTodayRainIn.toFixed(2)} in)`
+      );
+    } else if (
+      phaseAnalysis.activePhase === PrecipitationPhase.FREEZING_RAIN ||
+      phaseAnalysis.isFreezingPotential ||
+      phaseAnalysis.isWintryPotential
+    ) {
+      precipHazardParts.push(phaseAnalysis.potentialPhaseLabel);
+    }
+    if (lakeEffectSnowActive) {
+      precipHazardParts.push('Lake-Effect Snow Risk');
+    }
+    if (phaseAnalysis.surfaceHazard === SurfaceHazardRisk.BLACK_ICE) {
+      precipHazardParts.push('Black Ice Risk');
+    } else if (phaseAnalysis.surfaceHazard === SurfaceHazardRisk.FROST) {
+      precipHazardParts.push('Frost Advisory');
+    }
+    if (phaseAnalysis.isActiveFog) {
+      precipHazardParts.push(`Active Fog (Spread ${phaseAnalysis.dewPointSpreadF.toFixed(1)}°F)`);
+    }
+    if (phaseAnalysis.valleyColdPoolStage !== ValleyColdPoolStage.INACTIVE) {
+      precipHazardParts.push(phaseAnalysis.valleyColdPoolBadgeLabel ?? 'Valley Cold Pool');
+    }
+    if (precipHazardParts.length > 0) {
+      marqueeSlots.push(`PRECIP / SURFACE HAZARD: ${precipHazardParts.join(' / ')}`);
+    }
+
+    // Final Slot (Always appended): LIVE current conditions
+    const resolvedAvgMph = liveAvgWindMph ?? telemetry.windAvg1mMph;
+    const resolvedDirDeg = liveWindDirectionDeg ?? telemetry.windDirectionDeg;
+    const resolved10mAvgMph =
+      liveEst10mAvgWindMph ??
+      estimateOpenTerrainWind(
+        resolvedAvgMph,
+        telemetry.windGustMph,
+        resolvedDirDeg,
+        openTerrainTrim,
+        siteCalibration,
+        true
+      ).estSustainedMph;
+    const resolvedFeelsF = liveFeelsLikeTempF ?? telemetry.airTempF;
+
+    marqueeSlots.push(
+      `LIVE: ${telemetry.airTempF.toFixed(1)}°F (Feels ${resolvedFeelsF.toFixed(1)}°F) • Wind ${formatWindValue(resolvedAvgMph, unit)} ${uLabel} ${degreesToCardinal(resolvedDirDeg)} (10m ${formatWindValue(resolved10mAvgMph, unit)}) • ${telemetry.pressureInHg.toFixed(2)} inHg`
+    );
+
+    return marqueeSlots.join(' • ');
+  })();
+
+  // Consistent reading velocity (~5 chars/sec) scaled smoothly across multi-slot chains
+  const marqueeDurationSec = Math.max(16, Math.min(72, Math.round(fullMarqueeText.length * 0.2)));
 
   const toneClasses =
     level === StormConditionLevel.WARNING

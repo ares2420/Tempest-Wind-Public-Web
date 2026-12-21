@@ -1139,6 +1139,122 @@ export default function App() {
     [observations24h, rapidWindSpikes, preferences.siteCalibration, preferences.openTerrainTrim]
   );
 
+  // Rolling 60-minute storm summary for top marquee Slot 2 (SQUALL / FRONTAL within 60m)
+  const rolling60mSummary = useMemo(() => {
+    if (stormInterval === StormInterval.ONE_HOUR) {
+      return stormSummary;
+    }
+    return buildStormSummary({
+      allObservations24h: observations24h,
+      rapidWindSpikes,
+      interval: StormInterval.ONE_HOUR,
+      siteCalibration: preferences.siteCalibration,
+      openTerrainTrim: preferences.openTerrainTrim,
+      latitudeDeg: preferences.stationConnection.latitudeDeg,
+      longitudeDeg: preferences.stationConnection.longitudeDeg,
+      elevationMeters,
+      timezoneId: preferences.stationConnection.timezoneId,
+      recentStrikes,
+      lastPrecipOnsetMs,
+      severeConvectiveRiskEnabled: preferences.severeConvectiveRiskEnabled,
+    });
+  }, [
+    stormInterval,
+    stormSummary,
+    observations24h,
+    rapidWindSpikes,
+    preferences.siteCalibration,
+    preferences.openTerrainTrim,
+    preferences.stationConnection.latitudeDeg,
+    preferences.stationConnection.longitudeDeg,
+    preferences.stationConnection.timezoneId,
+    elevationMeters,
+    recentStrikes,
+    lastPrecipOnsetMs,
+    preferences.severeConvectiveRiskEnabled,
+  ]);
+
+  // Rolling 30-minute peak gust for top marquee Slot 1 (HIGH WIND ALERT 30m Peak)
+  const rolling30mPeak = useMemo(() => {
+    const latestObsMs =
+      observations24h.length > 0 ? observations24h[observations24h.length - 1].timestampMs : 0;
+    const nowMs = Math.max(Date.now(), liveTick.lastUpdatedMs || 0, latestObsMs);
+    const cutoffMs = nowMs - 30 * 60_000;
+
+    let best10mMph = 0;
+    let rawFor10mMph = 0;
+    let best10mDirDeg = 0;
+    let best10mTsMs: number | null = null;
+
+    let bestRawMph = 0;
+    let est10mForRawMph = 0;
+    let bestRawDirDeg = 0;
+    let bestRawTsMs: number | null = null;
+
+    const consider = (avgMph: number, gustMph: number, dirDeg: number, tsMs: number) => {
+      if (tsMs < cutoffMs) return;
+      const est = estimateOpenTerrainWind(
+        avgMph,
+        gustMph,
+        dirDeg,
+        preferences.openTerrainTrim,
+        preferences.siteCalibration,
+        true
+      );
+      if (est.estPeakGustMph >= best10mMph) {
+        best10mMph = est.estPeakGustMph;
+        rawFor10mMph = gustMph;
+        best10mDirDeg = dirDeg;
+        best10mTsMs = tsMs;
+      }
+      if (gustMph >= bestRawMph) {
+        bestRawMph = gustMph;
+        est10mForRawMph = est.estPeakGustMph;
+        bestRawDirDeg = dirDeg;
+        bestRawTsMs = tsMs;
+      }
+    };
+
+    for (const obs of observations24h) {
+      if (obs.timestampMs < cutoffMs) continue;
+      consider(obs.avgMph, obs.gustMph, obs.directionDeg, obs.timestampMs);
+    }
+    for (const spike of rapidWindSpikes) {
+      if (spike.timestampMs < cutoffMs) continue;
+      consider(spike.avgMph, spike.gustMph, spike.directionDeg, spike.timestampMs);
+    }
+    if (liveTick.lastUpdatedMs >= cutoffMs && liveTick.gustMph > 0) {
+      consider(
+        liveTick.avg1mMph,
+        liveTick.gustMph,
+        liveTick.peakGustDirectionDeg ?? liveTick.directionDeg,
+        liveTick.peakGustTimestampMs ?? liveTick.lastUpdatedMs
+      );
+    }
+
+    return {
+      est10mPeakGustMph: best10mMph,
+      rawGustFor10mPeakMph: rawFor10mMph,
+      est10mPeakDirectionDeg: best10mDirDeg,
+      est10mPeakTimestampMs: best10mTsMs,
+      rawPeakGustMph: bestRawMph,
+      est10mForRawPeakMph: est10mForRawMph,
+      rawPeakDirectionDeg: bestRawDirDeg,
+      rawPeakTimestampMs: bestRawTsMs,
+    };
+  }, [
+    observations24h,
+    rapidWindSpikes,
+    liveTick.lastUpdatedMs,
+    liveTick.avg1mMph,
+    liveTick.gustMph,
+    liveTick.directionDeg,
+    liveTick.peakGustDirectionDeg,
+    liveTick.peakGustTimestampMs,
+    preferences.openTerrainTrim,
+    preferences.siteCalibration,
+  ]);
+
   const isPressureFallWatchActive =
     stormSummary.stormLifecycle.stage === StormSystemLifecycleStage.APPROACHING_SYSTEM ||
     stormSummary.stormLifecycle.stage === StormSystemLifecycleStage.ACTIVE_SYSTEM_BREAK;
@@ -1238,6 +1354,47 @@ export default function App() {
       pinnedSkyCover,
       preferences.siteCalibration,
       upperAirData,
+    ]
+  );
+
+  const pinnedValleyFeelsOffsetF = useMemo(
+    () =>
+      computeTaperedValleyFeelsLikeOffsetF({
+        siteCalibration: preferences.siteCalibration,
+        solarRadiationWm2: telemetry.solarRadiationWm2,
+        sustainedWindMph: telemetry.windAvg1mMph,
+        isActiveHapticRain: stormSummary.isActiveHapticRain,
+      }),
+    [
+      preferences.siteCalibration,
+      telemetry.solarRadiationWm2,
+      telemetry.windAvg1mMph,
+      stormSummary.isActiveHapticRain,
+    ]
+  );
+
+  const pinnedFeelsLikeTempF = useMemo(
+    () =>
+      calculateThermalComfortIndex({
+        airTempF: telemetry.airTempF,
+        windSpeedMph: telemetry.windAvg1mMph,
+        relativeHumidityPct: telemetry.relativeHumidityPct,
+        openTerrainWindMph: pinnedEst10mAvgMph,
+        solarRadiationWm2: telemetry.solarRadiationWm2,
+        isValleyColdPool:
+          pinnedPhaseAnalysis.valleyColdPoolStage !== ValleyColdPoolStage.INACTIVE,
+        valleyColdPoolOffsetF: pinnedValleyFeelsOffsetF,
+        feelsLikeMode: preferences.feelsLikeMode,
+      }).indexTempF,
+    [
+      telemetry.airTempF,
+      telemetry.windAvg1mMph,
+      telemetry.relativeHumidityPct,
+      telemetry.solarRadiationWm2,
+      pinnedEst10mAvgMph,
+      pinnedPhaseAnalysis.valleyColdPoolStage,
+      pinnedValleyFeelsOffsetF,
+      preferences.feelsLikeMode,
     ]
   );
 
@@ -1650,19 +1807,67 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col bg-[#F4F6FA] dark:bg-[#0B0F17] text-[#0F172A] dark:text-[#F8FAFC] transition-colors">
       {/* Strict 3-Zone Top Navigation Bar (100% viewport width) */}
-      <header className="sticky top-0 z-30 w-full bg-white/95 dark:bg-[#0B0F17]/95 backdrop-blur-sm border-b border-[#DCE3EE] dark:border-[#1E293B]">
-        <div className="w-full max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-8">
-          {/* Zone 1: Single-line Brand Wordmark */}
-          <button
-            type="button"
-            onClick={() => setActiveTab('dashboard')}
-            className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Tempest Wind
-          </button>
+      <header className="sticky top-0 z-30 w-full flex flex-col bg-[#F4F6FA]/95 dark:bg-[#0B0F17]/95 backdrop-blur-sm">
+        <div className="w-full bg-white/95 dark:bg-[#0B0F17]/95 border-b border-[#DCE3EE] dark:border-[#1E293B]">
+          <div className="w-full max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-8">
+            {/* Zone 1: Single-line Brand Wordmark */}
+            <button
+              type="button"
+              onClick={() => setActiveTab('dashboard')}
+              className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Tempest Wind
+            </button>
 
-          {/* Zone 2: Clean Single-Line Nav Links */}
-          <nav className="hidden md:flex items-center gap-7" aria-label="Primary navigation">
+            {/* Zone 2: Clean Single-Line Nav Links */}
+            <nav className="hidden md:flex items-center gap-7" aria-label="Primary navigation">
+              {navItems.map((item) => {
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={`text-sm font-medium transition-colors whitespace-nowrap shrink-0 py-1 border-b-2 cursor-pointer ${
+                      active
+                        ? 'text-slate-950 dark:text-white border-sky-500'
+                        : 'text-slate-600 dark:text-slate-400 border-transparent hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {/* Zone 3: Single Primary Action (Dark / Light Theme Switch) */}
+            <button
+              type="button"
+              onClick={() =>
+                updatePreferences((prev) => ({ ...prev, darkModeEnabled: !prev.darkModeEnabled }))
+              }
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-[#EEF2F7] dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] text-slate-800 dark:text-slate-200 hover:border-sky-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              aria-label={preferences.darkModeEnabled ? 'Switch to light theme' : 'Switch to dark theme'}
+            >
+              {preferences.darkModeEnabled ? (
+                <>
+                  <Sun className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Light</span>
+                </>
+              ) : (
+                <>
+                  <Moon className="w-3.5 h-3.5 text-slate-700" />
+                  <span>Dark</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* Compact Mobile Navigation Tabs */}
+          <nav
+            className="md:hidden border-t border-[#E6ECF5] dark:border-[#1E293B] px-2 py-1.5 flex items-center gap-1 overflow-x-auto"
+            aria-label="Mobile navigation"
+          >
             {navItems.map((item) => {
               const active = activeTab === item.id;
               return (
@@ -1670,10 +1875,10 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`text-sm font-medium transition-colors whitespace-nowrap shrink-0 py-1 border-b-2 cursor-pointer ${
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                     active
-                      ? 'text-slate-950 dark:text-white border-sky-500'
-                      : 'text-slate-600 dark:text-slate-400 border-transparent hover:text-slate-900 dark:hover:text-slate-100'
+                      ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 font-semibold'
+                      : 'text-slate-600 dark:text-slate-400'
                   }`}
                 >
                   {item.label}
@@ -1681,84 +1886,51 @@ export default function App() {
               );
             })}
           </nav>
-
-          {/* Zone 3: Single Primary Action (Dark / Light Theme Switch) */}
-          <button
-            type="button"
-            onClick={() =>
-              updatePreferences((prev) => ({ ...prev, darkModeEnabled: !prev.darkModeEnabled }))
-            }
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-[#EEF2F7] dark:bg-[#111827] border border-[#DCE3EE] dark:border-[#1E293B] text-slate-800 dark:text-slate-200 hover:border-sky-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            aria-label={preferences.darkModeEnabled ? 'Switch to light theme' : 'Switch to dark theme'}
-          >
-            {preferences.darkModeEnabled ? (
-              <>
-                <Sun className="w-3.5 h-3.5 text-amber-400" />
-                <span>Light</span>
-              </>
-            ) : (
-              <>
-                <Moon className="w-3.5 h-3.5 text-slate-700" />
-                <span>Dark</span>
-              </>
-            )}
-          </button>
         </div>
 
-        {/* Compact Mobile Navigation Tabs */}
-        <nav
-          className="md:hidden border-t border-[#E6ECF5] dark:border-[#1E293B] px-2 py-1.5 flex items-center gap-1 overflow-x-auto"
-          aria-label="Mobile navigation"
-        >
-          {navItems.map((item) => {
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
-                  active
-                    ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 font-semibold'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                {item.label}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Pinned Viewport Top Alert Banner directly underneath Navigation Bar across Dashboard, Storm Center, History & Wind Alerts */}
+        {/* Pinned Viewport Top Alert Banner directly underneath Navigation Bar with 8px (mb-2) bottom clearance */}
         {activeTab !== 'settings' && (
-          <StormConditionStatusBanner
-            pinned
-            summary={stormSummary}
-            phaseAnalysis={pinnedPhaseAnalysis}
-            rainEventTotalIn={stormSummary.rainAccumIn || telemetry.rainTodayIn}
-            todayRainIn={todayRawRainIn}
-            effectivePeakGustMph={pinnedEffectivePeakGustMph}
-            effectivePeakDirectionDeg={pinnedEffectivePeakDirDeg}
-            effectivePeakTimestampMs={pinnedEffectivePeakTimestampMs}
-            effective10mPeakGustMph={pinnedEffective10mPeakGustMph}
-            effective10mPeakDirectionDeg={pinnedEffective10mPeakDirDeg}
-            effective10mPeakTimestampMs={pinnedEffective10mPeakTimestampMs}
-            windAlertSource={preferences.windAlertSource}
-            timezoneId={preferences.stationConnection.timezoneId}
-            openTerrainTrim={preferences.openTerrainTrim}
-            rainCalibrationTrim={preferences.rainCalibrationTrim}
-            gustTriggered={pinnedGustTriggered}
-            lightningTriggered={pinnedLightningTriggered}
-            gustThresholdMph={preferences.gustThresholdMph}
-            lightningThresholdMi={preferences.lightningAlertDistanceMi}
-            unit={preferences.windUnit}
-            pressureFallWatchActive={isPressureFallWatchActive}
-            telemetry={telemetry}
-            skyCover={pinnedSkyCover}
-            siteCalibration={preferences.siteCalibration}
-            isConfigured={isConfigured}
-            onOpenStormCenter={activeTab !== 'storm' ? () => setActiveTab('storm') : undefined}
-          />
+          <div className="mb-2">
+            <StormConditionStatusBanner
+              pinned
+              summary={stormSummary}
+              recent60mSummary={rolling60mSummary}
+              phaseAnalysis={pinnedPhaseAnalysis}
+              rainEventTotalIn={stormSummary.rainAccumIn || telemetry.rainTodayIn}
+              todayRainIn={todayRawRainIn}
+              effectivePeakGustMph={pinnedEffectivePeakGustMph}
+              effectivePeakDirectionDeg={pinnedEffectivePeakDirDeg}
+              effectivePeakTimestampMs={pinnedEffectivePeakTimestampMs}
+              effective10mPeakGustMph={pinnedEffective10mPeakGustMph}
+              effective10mPeakDirectionDeg={pinnedEffective10mPeakDirDeg}
+              effective10mPeakTimestampMs={pinnedEffective10mPeakTimestampMs}
+              rolling30mPeak={rolling30mPeak}
+              liveFeelsLikeTempF={pinnedFeelsLikeTempF}
+              liveAvgWindMph={
+                liveTick.lastUpdatedMs > 0 ? liveTick.avg1mMph : telemetry.windAvg1mMph
+              }
+              liveEst10mAvgWindMph={pinnedEst10mAvgMph}
+              liveWindDirectionDeg={
+                liveTick.lastUpdatedMs > 0 ? liveTick.directionDeg : telemetry.windDirectionDeg
+              }
+              alertsEnabled={preferences.alertsEnabled}
+              windAlertSource={preferences.windAlertSource}
+              timezoneId={preferences.stationConnection.timezoneId}
+              openTerrainTrim={preferences.openTerrainTrim}
+              rainCalibrationTrim={preferences.rainCalibrationTrim}
+              gustTriggered={pinnedGustTriggered}
+              lightningTriggered={pinnedLightningTriggered}
+              gustThresholdMph={preferences.gustThresholdMph}
+              lightningThresholdMi={preferences.lightningAlertDistanceMi}
+              unit={preferences.windUnit}
+              pressureFallWatchActive={isPressureFallWatchActive}
+              telemetry={telemetry}
+              skyCover={pinnedSkyCover}
+              siteCalibration={preferences.siteCalibration}
+              isConfigured={isConfigured}
+              onOpenStormCenter={activeTab !== 'storm' ? () => setActiveTab('storm') : undefined}
+            />
+          </div>
         )}
       </header>
 

@@ -26,11 +26,11 @@ const WIND_TIER_GRADIENTS: ReadonlyArray<{
   bottomColor: string;
   topColor: string;
 }> = [
-  { idSuffix: 'blue', bottomColor: '#0284C7', topColor: '#38BDF8' }, // 0 – 7.9 mph (Light)
-  { idSuffix: 'green', bottomColor: '#16A34A', topColor: '#4ADE80' }, // 8.0 – 14.9 mph (Moderate)
-  { idSuffix: 'yellow', bottomColor: '#CA8A04', topColor: '#FACC15' }, // 15.0 – 24.9 mph (Fresh / Alert Zone)
-  { idSuffix: 'orange', bottomColor: '#EA580C', topColor: '#FB923C' }, // 25.0 – 38.9 mph (Strong / Near-Gale)
-  { idSuffix: 'red', bottomColor: '#DC2626', topColor: '#F87171' }, // 39.0+ mph (Gale / Extreme)
+  { idSuffix: 'blue', bottomColor: '#0369A1', topColor: '#7DD3FC' }, // 0 – 7.9 mph (Light)
+  { idSuffix: 'green', bottomColor: '#15803D', topColor: '#86EFAC' }, // 8.0 – 14.9 mph (Moderate)
+  { idSuffix: 'yellow', bottomColor: '#A16207', topColor: '#FEF08A' }, // 15.0 – 24.9 mph (Fresh / Alert Zone)
+  { idSuffix: 'orange', bottomColor: '#C2410C', topColor: '#FDBA74' }, // 25.0 – 38.9 mph (Strong / Near-Gale)
+  { idSuffix: 'red', bottomColor: '#991B1B', topColor: '#FCA5A5' }, // 39.0+ mph (Gale / Extreme)
 ];
 
 const GUST_REFERENCE_MARKS = [5, 15, 30] as const;
@@ -124,43 +124,23 @@ export const RecentGustHistoryBar: React.FC<{
         </div>
       ) : (
         <div className="flex items-stretch h-16 w-full select-none">
-          {/* Left Y-Axis Labels: Top (maxScale), Center Midpoint (maxScale / 2), Bottom (0) */}
-          <svg
-            width="42"
-            height={SVG_HEIGHT}
-            className="shrink-0 overflow-visible"
+          {/* Left Y-Axis Labels with semi-transparent dark backdrop so dashed lines never cut through numbers */}
+          <div
+            className="relative w-[48px] shrink-0 h-16 z-10 pr-1.5 pointer-events-none"
             aria-hidden="true"
           >
-            <text
-              x="38"
-              y={valueToY(maxScale)}
-              textAnchor="end"
-              dominantBaseline="central"
-              className="fill-slate-500/75 dark:fill-slate-400/70 text-[10px] font-mono-tabular"
-            >
+            <span className="absolute top-0 right-1.5 bg-slate-950/75 px-1 rounded text-[10px] leading-[12px] font-mono-tabular text-slate-100/90 whitespace-nowrap">
               {maxScale} {uLabel}
-            </text>
+            </span>
             {!alertMatchesCenter && (
-              <text
-                x="38"
-                y={valueToY(centerValue)}
-                textAnchor="end"
-                dominantBaseline="central"
-                className="fill-slate-500/65 dark:fill-slate-400/60 text-[10px] font-mono-tabular"
-              >
+              <span className="absolute top-1/2 -translate-y-1/2 right-1.5 bg-slate-950/75 px-1 rounded text-[10px] leading-[12px] font-mono-tabular text-slate-200/85 whitespace-nowrap">
                 {centerValue}
-              </text>
+              </span>
             )}
-            <text
-              x="38"
-              y={valueToY(0)}
-              textAnchor="end"
-              dominantBaseline="central"
-              className="fill-slate-500/75 dark:fill-slate-400/70 text-[10px] font-mono-tabular"
-            >
+            <span className="absolute bottom-0 right-1.5 bg-slate-950/75 px-1 rounded text-[10px] leading-[12px] font-mono-tabular text-slate-100/90 whitespace-nowrap">
               0 {uLabel}
-            </text>
-          </svg>
+            </span>
+          </div>
 
           {/* Main Bar Graph & Reference Lines */}
           <svg
