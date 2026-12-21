@@ -21,65 +21,292 @@ import {
   windUnitLabel,
 } from '../engine/units';
 
+const WIND_TIER_GRADIENTS: ReadonlyArray<{
+  idSuffix: string;
+  bottomColor: string;
+  topColor: string;
+}> = [
+  { idSuffix: 'blue', bottomColor: '#0284C7', topColor: '#38BDF8' }, // 0 – 7.9 mph (Light)
+  { idSuffix: 'green', bottomColor: '#16A34A', topColor: '#4ADE80' }, // 8.0 – 14.9 mph (Moderate)
+  { idSuffix: 'yellow', bottomColor: '#CA8A04', topColor: '#FACC15' }, // 15.0 – 24.9 mph (Fresh / Alert Zone)
+  { idSuffix: 'orange', bottomColor: '#EA580C', topColor: '#FB923C' }, // 25.0 – 38.9 mph (Strong / Near-Gale)
+  { idSuffix: 'red', bottomColor: '#DC2626', topColor: '#F87171' }, // 39.0+ mph (Gale / Extreme)
+];
+
+const GUST_REFERENCE_MARKS = [5, 15, 30] as const;
+
+function resolveWindTierIndex(gustMph: number, alertThresholdMph: number): 0 | 1 | 2 | 3 | 4 {
+  let tier: 0 | 1 | 2 | 3 | 4;
+  if (gustMph >= 39.0) {
+    tier = 4;
+  } else if (gustMph >= 25.0) {
+    tier = 3;
+  } else if (gustMph >= 15.0) {
+    tier = 2;
+  } else if (gustMph >= 8.0) {
+    tier = 1;
+  } else {
+    tier = 0;
+  }
+
+  // Alert Threshold Color Sync for custom thresholds below 15 mph
+  if (alertThresholdMph < 15.0) {
+    if (gustMph >= alertThresholdMph + 10.0 && tier < 3) {
+      tier = 3;
+    } else if (gustMph >= alertThresholdMph && tier < 2) {
+      tier = 2;
+    }
+  }
+
+  return tier;
+}
+
 export const RecentGustHistoryBar: React.FC<{
   samples: WindSample[];
   thresholdMph: number;
   unit: WindUnit;
 }> = ({ samples, thresholdMph, unit }) => {
+  const gradPrefix = React.useId().replace(/:/g, '');
   const recent = samples.slice(-24);
-  const maxVal = Math.max(
-    thresholdMph * 0.8,
-    12,
-    ...recent.map((s) => Math.max(s.gustMph, s.sustainedMph))
+  const uLabel = windUnitLabel(unit);
+
+  // Dynamic Y-axis ceiling from highest captured gust in visible buffer (active Raw|10m & mph|kt),
+  // rounded up to the next clean 10 mph/kt step (10, 20, 30, 40, ...).
+  const maxCapturedDisplay = recent.reduce((peak, s) => {
+    const valDisplay = convertWindFromMph(Math.max(s.gustMph, s.sustainedMph), unit);
+    return valDisplay > peak ? valDisplay : peak;
+  }, 0);
+  const maxScale = Math.max(10, Math.ceil(maxCapturedDisplay / 10) * 10);
+  const centerValue = maxScale / 2;
+
+  const alertDisplay = convertWindFromMph(thresholdMph, unit);
+  const showAlertLine = alertDisplay > 0 && alertDisplay <= maxScale;
+  const matchesAlertHeight = (val: number) =>
+    showAlertLine && Math.abs(val - alertDisplay) < 0.75;
+
+  const alertMatchesCenter = matchesAlertHeight(centerValue);
+
+  // Subtle 5 / 15 / 30 reference marks strictly inside 0 < value < maxScale,
+  // omitting any mark where the red alert threshold line lands.
+  const activeRefMarks = GUST_REFERENCE_MARKS.filter(
+    (mark) => mark > 0 && mark < maxScale && !matchesAlertHeight(mark)
   );
-  const thresholdPct = Math.min(100, (thresholdMph / maxVal) * 100);
+  // Skip duplicate right-edge label when a reference mark already matches the center midpoint
+  const rightRefLabels = activeRefMarks.filter((mark) => mark !== centerValue);
+
+  const SVG_HEIGHT = 64;
+  const PLOT_TOP = 6;
+  const PLOT_BOTTOM = 58;
+  const INNER_HEIGHT = PLOT_BOTTOM - PLOT_TOP;
+
+  const valueToY = (valDisplay: number): number => {
+    const clamped = Math.max(0, Math.min(maxScale, valDisplay));
+    return PLOT_BOTTOM - (clamped / maxScale) * INNER_HEIGHT;
+  };
+
+  const showSubtleCenterLine =
+    !alertMatchesCenter && !activeRefMarks.includes(centerValue as 5 | 15 | 30);
 
   return (
     <div className="w-full rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/65 border border-[#E6ECF5] dark:border-[#1E293B] px-3.5 py-3">
       <div className="flex items-center justify-between text-[11px] mb-2">
-        <span className="font-medium text-slate-600 dark:text-slate-400">Recent Gust Trace</span>
-        <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
-          Alert ≥ {formatWindValue(thresholdMph, unit, 0)} {windUnitLabel(unit)}
+        <span className="font-medium text-slate-600 dark:text-slate-400">
+          Gust Intensity &amp; Recent Peaks
+        </span>
+        <span className="font-mono-tabular font-semibold text-rose-600 dark:text-rose-400">
+          Alert {formatWindValue(thresholdMph, unit, 0)} {uLabel}
         </span>
       </div>
 
-      <div className="relative h-12 flex items-end gap-1">
-        {/* Alert threshold reference hairline */}
-        <div
-          className="absolute left-0 right-0 border-t border-dashed border-rose-500/50 pointer-events-none"
-          style={{ bottom: `${thresholdPct}%` }}
-        />
-
-        {recent.length === 0 ? (
-          <div className="w-full h-full flex items-center justify-center text-[11px] text-slate-400 dark:text-slate-600 font-mono">
-            Awaiting rapid wind samples...
-          </div>
-        ) : (
-          recent.map((s, idx) => {
-            const gustH = Math.max(6, (s.gustMph / maxVal) * 100);
-            const sustH = Math.max(4, (s.sustainedMph / maxVal) * 100);
-            const isAlert = s.gustMph >= thresholdMph;
-            return (
-              <div
-                key={`${s.timestampMs}_${idx}`}
-                className="flex-1 h-full flex items-end relative group"
-                title={`Gust ${formatWindValue(s.gustMph, unit)} / Avg ${formatWindValue(s.sustainedMph, unit)} ${windUnitLabel(unit)}`}
+      {recent.length === 0 ? (
+        <div className="w-full h-16 flex items-center justify-center text-[11px] text-slate-400 dark:text-slate-600 font-mono">
+          Awaiting rapid wind samples...
+        </div>
+      ) : (
+        <div className="flex items-stretch h-16 w-full select-none">
+          {/* Left Y-Axis Labels: Top (maxScale), Center Midpoint (maxScale / 2), Bottom (0) */}
+          <svg
+            width="42"
+            height={SVG_HEIGHT}
+            className="shrink-0 overflow-visible"
+            aria-hidden="true"
+          >
+            <text
+              x="38"
+              y={valueToY(maxScale)}
+              textAnchor="end"
+              dominantBaseline="central"
+              className="fill-slate-500/75 dark:fill-slate-400/70 text-[10px] font-mono-tabular"
+            >
+              {maxScale} {uLabel}
+            </text>
+            {!alertMatchesCenter && (
+              <text
+                x="38"
+                y={valueToY(centerValue)}
+                textAnchor="end"
+                dominantBaseline="central"
+                className="fill-slate-500/65 dark:fill-slate-400/60 text-[10px] font-mono-tabular"
               >
-                <div
-                  className={`w-full rounded-t-sm transition-all duration-300 ${
-                    isAlert ? 'bg-rose-500/80' : 'bg-amber-500/55 dark:bg-amber-400/50'
-                  }`}
-                  style={{ height: `${Math.min(100, gustH)}%` }}
+                {centerValue}
+              </text>
+            )}
+            <text
+              x="38"
+              y={valueToY(0)}
+              textAnchor="end"
+              dominantBaseline="central"
+              className="fill-slate-500/75 dark:fill-slate-400/70 text-[10px] font-mono-tabular"
+            >
+              0 {uLabel}
+            </text>
+          </svg>
+
+          {/* Main Bar Graph & Reference Lines */}
+          <svg
+            width="100%"
+            height={SVG_HEIGHT}
+            className="flex-1 min-w-0 block h-16 overflow-visible"
+            role="img"
+            aria-label={`Gust intensity and recent peaks chart scaled 0 to ${maxScale} ${uLabel}`}
+          >
+            <defs>
+              {WIND_TIER_GRADIENTS.map((tier) => (
+                <linearGradient
+                  key={tier.idSuffix}
+                  id={`${gradPrefix}-${tier.idSuffix}`}
+                  x1="0"
+                  y1="1"
+                  x2="0"
+                  y2="0"
+                >
+                  <stop offset="0%" stopColor={tier.bottomColor} />
+                  <stop offset="100%" stopColor={tier.topColor} />
+                </linearGradient>
+              ))}
+            </defs>
+
+            {/* Subtle 0 baseline */}
+            <line
+              x1="0%"
+              x2="100%"
+              y1={PLOT_BOTTOM}
+              y2={PLOT_BOTTOM}
+              stroke="currentColor"
+              strokeWidth="1"
+              className="text-slate-300/70 dark:text-slate-700/70"
+            />
+
+            {/* Optional subtle midpoint hairline when midpoint isn't already a 5/15/30 mark or alert */}
+            {showSubtleCenterLine && (
+              <line
+                x1="0%"
+                x2="100%"
+                y1={valueToY(centerValue)}
+                y2={valueToY(centerValue)}
+                stroke="currentColor"
+                strokeWidth="1"
+                strokeDasharray="2 4"
+                className="text-slate-400/30 dark:text-slate-500/25"
+              />
+            )}
+
+            {/* Subtle 5 / 15 / 30 gray dashed horizontal reference lines */}
+            {activeRefMarks.map((mark) => {
+              const y = valueToY(mark);
+              return (
+                <line
+                  key={`ref-line-${mark}`}
+                  x1="0%"
+                  x2="100%"
+                  y1={y}
+                  y2={y}
+                  stroke="currentColor"
+                  strokeWidth="1"
+                  strokeDasharray="3 3"
+                  className="text-slate-400/45 dark:text-slate-500/40"
                 />
-                <div
-                  className="absolute bottom-0 left-0 right-0 rounded-t-sm bg-sky-500/85 dark:bg-sky-400/85 transition-all duration-300"
-                  style={{ height: `${Math.min(100, sustH)}%` }}
-                />
-              </div>
-            );
-          })
-        )}
-      </div>
+              );
+            })}
+
+            {/* 5-Tier Smooth Vertical Gradient Bars */}
+            {recent.map((s, idx) => {
+              const barGustMph = Math.max(s.gustMph, s.sustainedMph);
+              const barDisplay = convertWindFromMph(barGustMph, unit);
+              const tierIndex = resolveWindTierIndex(barGustMph, thresholdMph);
+              const tierGrad = WIND_TIER_GRADIENTS[tierIndex];
+
+              const slotPct = 100 / recent.length;
+              const gapPct = Math.min(1.0, slotPct * 0.22);
+              const widthPct = Math.max(0.8, slotPct - gapPct);
+              const xPct = idx * slotPct + gapPct / 2;
+
+              const barHeight =
+                barDisplay > 0
+                  ? Math.max(3, (Math.min(barDisplay, maxScale) / maxScale) * INNER_HEIGHT)
+                  : 1.5;
+              const barY = PLOT_BOTTOM - barHeight;
+
+              return (
+                <g key={`${s.timestampMs}_${idx}`}>
+                  <title>
+                    {`Gust ${formatWindValue(barGustMph, unit)} / Avg ${formatWindValue(
+                      s.sustainedMph,
+                      unit
+                    )} ${uLabel}`}
+                  </title>
+                  <rect
+                    x={`${xPct}%`}
+                    y={barY}
+                    width={`${widthPct}%`}
+                    height={barHeight}
+                    rx="2"
+                    ry="2"
+                    fill={`url(#${gradPrefix}-${tierGrad.idSuffix})`}
+                  />
+                </g>
+              );
+            })}
+
+            {/* Crisp Unlabeled Red Dashed Alert Threshold Line (when alertThreshold <= maxScale) */}
+            {showAlertLine && (
+              <line
+                x1="0%"
+                x2="100%"
+                y1={valueToY(alertDisplay)}
+                y2={valueToY(alertDisplay)}
+                stroke="#EF4444"
+                strokeWidth="1.5"
+                strokeDasharray="4 3"
+                className="pointer-events-none"
+              />
+            )}
+          </svg>
+
+          {/* Right-Edge Subtle 5 / 15 / 30 Reference Labels (non-overlapping, skips center & alert) */}
+          {rightRefLabels.length > 0 && (
+            <svg
+              width="20"
+              height={SVG_HEIGHT}
+              className="shrink-0 overflow-visible"
+              aria-hidden="true"
+            >
+              {rightRefLabels.map((mark) => (
+                <text
+                  key={`ref-label-${mark}`}
+                  x="4"
+                  y={valueToY(mark)}
+                  textAnchor="start"
+                  dominantBaseline="central"
+                  className="fill-slate-500/65 dark:fill-slate-400/60 text-[10px] font-mono-tabular"
+                >
+                  {mark}
+                </text>
+              ))}
+            </svg>
+          )}
+        </div>
+      )}
     </div>
   );
 };
