@@ -9,6 +9,7 @@ import {
   Wind,
 } from 'lucide-react';
 import {
+  FrontalRegime,
   PrecipitationPhase,
   PrecipitationPhaseAnalysis,
   SiteCalibrationConfig,
@@ -155,6 +156,31 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
   const rawPeakStr = `${formatWindValue(effectivePeakGustMph, unit)} ${uLabel}`;
   const est10mPeakStr = `${formatWindValue(resolved10mPeakGustMph, unit)} ${uLabel}`;
   const threshStr = `${formatWindValue(gustThresholdMph, unit, 0)} ${uLabel}`;
+
+  // Shared 30-minute rolling peak gust check (gates both header Peak readout and Marquee Slot 1)
+  const peak30m10mMph = rolling30mPeak
+    ? rolling30mPeak.est10mPeakGustMph
+    : resolved10mPeakGustMph;
+  const peak30mRawFor10mMph = rolling30mPeak
+    ? rolling30mPeak.rawGustFor10mPeakMph
+    : effectivePeakGustMph;
+  const peak30mRawMph = rolling30mPeak
+    ? rolling30mPeak.rawPeakGustMph
+    : effectivePeakGustMph;
+  const peak30m10mForRawMph = rolling30mPeak
+    ? rolling30mPeak.est10mForRawPeakMph
+    : resolved10mPeakGustMph;
+  const peak30mDirDeg = is10mAlertSource
+    ? rolling30mPeak?.est10mPeakDirectionDeg ?? primaryBannerPeakDirDeg
+    : rolling30mPeak?.rawPeakDirectionDeg ?? primaryBannerPeakDirDeg;
+  const peak30mTsMs = is10mAlertSource
+    ? rolling30mPeak?.est10mPeakTimestampMs ?? primaryBannerPeakTsMs
+    : rolling30mPeak?.rawPeakTimestampMs ?? primaryBannerPeakTsMs;
+  const active30mGustMph = is10mAlertSource ? peak30m10mMph : peak30mRawMph;
+  const has30mThresholdGust =
+    hasLiveData && active30mGustMph >= gustThresholdMph && active30mGustMph > 0;
+  const is30mWindAlertActive = alertsEnabled && has30mThresholdGust;
+
   const rawRainRateInHr = Math.max(0, summary.liveRainRateInHr);
   const calibratedRainRateInHr = calibrateRainRate(rawRainRateInHr, rainCalibrationTrim);
   const resolvedTodayRainIn = Math.max(0, todayRainIn ?? telemetry.rainTodayIn ?? rainEventTotalIn);
@@ -326,6 +352,18 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
       coActivePills.push({
         id: 'synoptic-regime',
         label: synopticRegime.label,
+        toneClass:
+          'bg-emerald-500/12 text-emerald-800 dark:text-emerald-200 border-emerald-500/35',
+      });
+    }
+
+    if (
+      level === StormConditionLevel.QUIET &&
+      frontal.regime === FrontalRegime.RIDGE_RETURN_FLOW
+    ) {
+      coActivePills.push({
+        id: 'ridge-return-flow',
+        label: 'Ridge Axis / Return Flow',
         toneClass:
           'bg-emerald-500/12 text-emerald-800 dark:text-emerald-200 border-emerald-500/35',
       });
@@ -535,26 +573,7 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
 
     const marqueeSlots: string[] = [];
 
-    // Slot 1 (if active): HIGH WIND ALERT (30m Peak)
-    const peak30m10mMph = rolling30mPeak
-      ? rolling30mPeak.est10mPeakGustMph
-      : resolved10mPeakGustMph;
-    const peak30mRawFor10mMph = rolling30mPeak
-      ? rolling30mPeak.rawGustFor10mPeakMph
-      : effectivePeakGustMph;
-    const peak30mRawMph = rolling30mPeak
-      ? rolling30mPeak.rawPeakGustMph
-      : effectivePeakGustMph;
-    const peak30m10mForRawMph = rolling30mPeak
-      ? rolling30mPeak.est10mForRawPeakMph
-      : resolved10mPeakGustMph;
-    const peak30mTsMs = is10mAlertSource
-      ? rolling30mPeak?.est10mPeakTimestampMs ?? primaryBannerPeakTsMs
-      : rolling30mPeak?.rawPeakTimestampMs ?? primaryBannerPeakTsMs;
-    const active30mGustMph = is10mAlertSource ? peak30m10mMph : peak30mRawMph;
-    const is30mWindAlertActive =
-      alertsEnabled && active30mGustMph >= gustThresholdMph && active30mGustMph > 0;
-
+    // Slot 1 (if active): HIGH WIND ALERT (30m Peak) — strictly gated on >= alertThreshold in last 30m
     if (is30mWindAlertActive) {
       const timeStampSuffix =
         peak30mTsMs != null && peak30mTsMs > 0
@@ -752,21 +771,23 @@ export const StormConditionStatusBanner: React.FC<StormConditionStatusBannerProp
             )}
           </div>
 
-          {hasLiveData && (
+          {has30mThresholdGust && (
             <div className="flex items-center gap-2.5 text-[11px] font-mono-tabular shrink-0">
               <div className="flex items-center gap-1">
                 <Wind className="w-3.5 h-3.5 opacity-75 shrink-0" />
                 <span className="whitespace-nowrap">
                   {is10mAlertSource ? '10m Peak' : 'Raw Peak'}{' '}
-                  {formatWindValue(primaryBannerPeakGustMph, unit)} {uLabel}{' '}
-                  {degreesToCardinal(primaryBannerPeakDirDeg)}
-                  {primaryBannerPeakTsMs != null && primaryBannerPeakTsMs > 0
-                    ? ` @ ${formatTimeHMS(primaryBannerPeakTsMs, timezoneId)}`
+                  {formatWindValue(active30mGustMph, unit)} {uLabel}{' '}
+                  {degreesToCardinal(peak30mDirDeg)}
+                  {peak30mTsMs != null && peak30mTsMs > 0
+                    ? ` @ ${formatTimeHMS(peak30mTsMs, timezoneId)}`
                     : ''}
                 </span>
               </div>
               <span className="hidden md:inline opacity-80 whitespace-nowrap">
-                {is10mAlertSource ? `(Raw ${rawPeakStr})` : `(10m ${est10mPeakStr})`}
+                {is10mAlertSource
+                  ? `(Raw ${formatWindValue(peak30mRawFor10mMph, unit)} ${uLabel})`
+                  : `(10m ${formatWindValue(peak30m10mForRawMph, unit)} ${uLabel})`}
               </span>
             </div>
           )}

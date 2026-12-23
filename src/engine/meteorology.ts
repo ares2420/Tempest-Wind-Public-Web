@@ -929,10 +929,12 @@ export function evaluateApproachingSystem(params: {
     };
   }
 
-  // High Pressure Relaxing (> 30.05 inHg with gentle fall -0.03 to -0.11 inHg/3h): informational only
+  // High Pressure Relaxing (> 30.05 inHg with gentle fall below rapid-drop override): informational only
   const hasValidPressure = isValidBarometerInHg(pressureInHg);
   if (hasValidPressure && (pressureInHg as number) > 30.05) {
-    const isGentleRelaxation = pressureDelta3HrInHg <= -0.03 && pressureDelta3HrInHg > -0.12;
+    const isGentleRelaxation =
+      (pressureDelta3HrInHg <= -0.03 && pressureDelta3HrInHg > -0.12) ||
+      (pressureDelta1HrInHg <= -0.02 && pressureDelta1HrInHg > -0.05);
     if (isGentleRelaxation) {
       return {
         active: false,
@@ -952,8 +954,8 @@ export function evaluateApproachingSystem(params: {
     };
   }
 
-  // Standard Approaching System trigger: pressure <= 30.05 inHg AND 3h <= -0.05 inHg AND 1h <= -0.02 inHg
-  const meetsStandardTrigger = pressureDelta3HrInHg <= -0.05 && pressureDelta1HrInHg <= -0.02;
+  // Standard Approaching System trigger: pressure <= 30.05 inHg AND 3h <= -0.05 inHg (still falling, not rebounding)
+  const meetsStandardTrigger = pressureDelta3HrInHg <= -0.05 && pressureDelta1HrInHg <= -0.01;
   if (!meetsStandardTrigger) {
     return {
       ...EMPTY_APPROACHING_SYSTEM,
@@ -2043,11 +2045,12 @@ export function analyzeFrontalBoundary(params: {
     resolvedPressureInHg <= 30.10 &&
     (pressureDelta3HrInHg <= -0.02 || pressureDelta1HrInHg <= -0.01);
 
-  // Detect falling solar radiation during daytime (cloud thickening / approaching front)
+  // Detect falling vs rising solar radiation during daytime (cloud thickening vs morning heating)
   const validSolar1to3h = obs1to3h
     .filter((o) => o.solarRadiationWm2 != null)
     .map((o) => o.solarRadiationWm2 as number);
   let isSolarFalling = false;
+  let isSolarRising = false;
   if (validSolar1to3h.length >= 4 && skyCover && !skyCover.isNight) {
     const kSol = Math.min(4, Math.max(1, Math.floor(validSolar1to3h.length / 4)));
     const earlySol =
@@ -2057,19 +2060,27 @@ export function analyzeFrontalBoundary(params: {
     isSolarFalling =
       (earlySol >= 180 && recentSol <= earlySol * 0.65 && earlySol - recentSol >= 100) ||
       (skyCover.clearSkyRatio != null && skyCover.clearSkyRatio < 0.55);
+    isSolarRising = recentSol >= earlySol + 35 && recentSol >= 50;
   }
 
   const isBrightClearSky =
     skyCover != null &&
     !skyCover.isNight &&
     ((skyCover.clearSkyRatio ?? 0) >= 0.70 ||
-      ((latestObs.solarRadiationWm2 ?? 0) >= 220 && (skyCover.clearSkyRatio ?? 0) >= 0.62));
+      ((latestObs.solarRadiationWm2 ?? 0) >= 220 && (skyCover.clearSkyRatio ?? 0) >= 0.62) ||
+      (isSolarRising && (skyCover.clearSkyRatio ?? 0) >= 0.62));
+
+  const isTemperatureRising =
+    (tempDelta1to3hF > 0 || tempDeltaF > 0) &&
+    tempDelta1to3hF > -2.0 &&
+    tempDeltaF > -1.0;
 
   const isRisingTempClearRidgeHeating =
     hasHighPressureRidge &&
     recentAvgWind < 6.0 &&
-    tempDelta1to3hF > 0 &&
+    isTemperatureRising &&
     dewPointDelta1to3hF > -2.0 &&
+    dewPointDeltaF > -2.5 &&
     !isOvercast &&
     !isWetConditions &&
     isBrightClearSky &&
@@ -2109,8 +2120,11 @@ export function analyzeFrontalBoundary(params: {
   }
 
   // 6. Frontal Passage (General Synoptic Shift): >= 60° shift evaluated with 10m Open-Terrain wind gate
-  //    (10m Avg >= 8.0 mph or 10m Gust >= 18.0 mph).
-  if (absShift >= 60 && (recent10mAvgWind >= 8.0 || recent10mPeakGust >= 18.0)) {
+  //    (10m Avg >= 8.0 mph or 10m Gust >= 18.0 mph), excluding calm clear-sky ridge heating shifts.
+  if (
+    absShift >= 60 &&
+    (recent10mPeakGust >= 18.0 || (recent10mAvgWind >= 8.0 && !isRisingTempClearRidgeHeating))
+  ) {
     return {
       ...baseResult,
       regime: FrontalRegime.FRONTAL_PASSAGE,
@@ -2129,8 +2143,8 @@ export function analyzeFrontalBoundary(params: {
     };
   }
 
-  // Light >= 60° return-flow shift under bright high-pressure ridge heating -> informational Ridge Axis / Return Flow
-  if (absShift >= 60 && isRisingTempClearRidgeHeating) {
+  // Light wind shift under bright high-pressure ridge heating -> informational Ridge Axis / Return Flow
+  if (absShift >= 35 && isRisingTempClearRidgeHeating) {
     return {
       ...baseResult,
       regime: FrontalRegime.RIDGE_RETURN_FLOW,
