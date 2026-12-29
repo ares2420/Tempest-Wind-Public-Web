@@ -323,6 +323,15 @@ export const OpenTerrainWindCard: React.FC<{
     true
   );
 
+  // Tile 1: Real-time 3-second rapid_wind speed scaled by active sector effective 10m multiplier
+  // (falls back to 1-minute obs_st average only if rapid_wind has not arrived yet)
+  const rawLiveSpeedMph = Math.max(
+    0,
+    liveTick.lastUpdatedMs > 0 ? liveTick.speedMph : liveTick.avg1mMph
+  );
+  const live10mSpeedMph = rawLiveSpeedMph * est.effectiveMultiplier;
+  const live10mDeltaMph = live10mSpeedMph - rawLiveSpeedMph;
+
   const hasRolling1hPeak = Boolean(rolling1hPeak && rolling1hPeak.sampleCount > 0 && rolling1hPeak.est10mPeakTimestampMs != null);
   const displayPeak10mMph = hasRolling1hPeak
     ? rolling1hPeak!.est10mPeakGustMph
@@ -359,9 +368,40 @@ export const OpenTerrainWindCard: React.FC<{
         </span>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 mt-4">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-4">
+        {/* Tile 1: Live 10m Speed (3s rapid_wind stream) */}
         <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-3">
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">Est. 10m Sustained</div>
+          <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+            <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+              {isLiveData && (
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+              )}
+              <span
+                className={`relative inline-flex rounded-full h-2 w-2 ${
+                  isLiveData ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
+                }`}
+              />
+            </span>
+            <span className="truncate">Live 10m Speed</span>
+          </div>
+          <div className="flex items-baseline gap-1.5 mt-1">
+            <span className="text-2xl font-mono-tabular font-bold text-slate-900 dark:text-slate-100">
+              {isLiveData ? formatWindValue(live10mSpeedMph, unit) : '--'}
+            </span>
+            <span className="text-xs font-mono text-slate-500">{uLabel}</span>
+          </div>
+          <div className="text-[11px] font-mono-tabular text-emerald-600 dark:text-emerald-400 mt-0.5">
+            {isLiveData
+              ? `${live10mDeltaMph >= 0 ? '+' : ''}${convertWindFromMph(live10mDeltaMph, unit).toFixed(1)} ${uLabel} vs. raw`
+              : '3s rapid_wind stream'}
+          </div>
+        </div>
+
+        {/* Tile 2: Est. 10m Sustained (1m obs_st avg) */}
+        <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-3">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+            Est. 10m Sustained (1m)
+          </div>
           <div className="flex items-baseline gap-1.5 mt-1">
             <span className="text-2xl font-mono-tabular font-bold text-slate-900 dark:text-slate-100">
               {isLiveData ? formatWindValue(est.estSustainedMph, unit) : '--'}
@@ -370,11 +410,12 @@ export const OpenTerrainWindCard: React.FC<{
           </div>
           <div className="text-[11px] font-mono-tabular text-sky-600 dark:text-sky-400 mt-0.5">
             {isLiveData
-              ? `${est.sustainedDeltaMph >= 0 ? '+' : ''}${convertWindFromMph(est.sustainedDeltaMph, unit).toFixed(1)} ${uLabel} vs raw`
+              ? `${est.sustainedDeltaMph >= 0 ? '+' : ''}${convertWindFromMph(est.sustainedDeltaMph, unit).toFixed(1)} ${uLabel} vs. raw`
               : 'WMO log-law model'}
           </div>
         </div>
 
+        {/* Tile 3: Est. 10m Peak Gust (1h) */}
         <div className="rounded-xl bg-[#F4F6FA] dark:bg-[#0B0F17]/70 border border-[#E6ECF5] dark:border-[#1E293B] p-3">
           <div className="text-[11px] text-slate-500 dark:text-slate-400">
             Est. 10m Peak Gust (1h)
@@ -393,7 +434,7 @@ export const OpenTerrainWindCard: React.FC<{
           </div>
           <div className="text-[11px] font-mono-tabular text-amber-600 dark:text-amber-400 mt-0.5">
             {isLiveData
-              ? `${displayPeak10mDeltaMph >= 0 ? '+' : ''}${convertWindFromMph(displayPeak10mDeltaMph, unit).toFixed(1)} ${uLabel} vs raw`
+              ? `${displayPeak10mDeltaMph >= 0 ? '+' : ''}${convertWindFromMph(displayPeak10mDeltaMph, unit).toFixed(1)} ${uLabel} vs. raw`
               : '0.60× turbulence-damped'}
           </div>
           {isLiveData && peakStampTsMs > 0 && (

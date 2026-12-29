@@ -492,6 +492,7 @@ export interface Rolling1hPeakGustSummary {
   est10mPeakDirectionDeg: number;
   est10mPeakTimestampMs: number | null;
   rawGustForEstPeakMph: number;
+  est10mForRawPeakMph?: number;
   sampleCount: number;
 }
 

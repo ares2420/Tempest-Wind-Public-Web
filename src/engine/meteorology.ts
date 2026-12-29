@@ -3059,9 +3059,25 @@ export function classifyWmoPressureTendency(
  * Shared 1-hour rolling peak gust computation used by both Dashboard -> Est. Open-Terrain Wind (10m)
  * and Storm Center (1h) so 10m Peak Gust matches identically across both tabs.
  */
-export function computeRolling1hPeakGust(params: {
+export interface RollingPeakGustLiveTickInput {
+  avg1mMph: number;
+  gustMph: number;
+  directionDeg: number;
+  peakGustDirectionDeg?: number;
+  peakGustTimestampMs?: number;
+  lastUpdatedMs: number;
+}
+
+/**
+ * Unified rolling peak gust tracker shared by BOTH the 1-hour Open-Terrain Peak Gust card
+ * and the 30-minute top Active Storm Alert marquee so both evaluate every 1-minute obs_st
+ * and 3-second rapid_wind gust through the exact same 10m open-terrain transfer pipeline.
+ */
+export function computeRollingPeakGustWindow(params: {
   allObservations24h: StormObservation[];
   rapidWindSpikes?: RapidWindGustSpike[];
+  liveTick?: RollingPeakGustLiveTickInput | null;
+  windowMs: number;
   siteCalibration?: SiteCalibrationConfig;
   openTerrainTrim?: number;
   nowMs?: number;
@@ -3069,31 +3085,26 @@ export function computeRolling1hPeakGust(params: {
   const {
     allObservations24h,
     rapidWindSpikes = [],
+    liveTick = null,
+    windowMs,
     siteCalibration = DEFAULT_SITE_CALIBRATION,
     openTerrainTrim = 1.0,
     nowMs = Date.now(),
   } = params;
 
-  const cutoffMs = nowMs - 3600_000;
-  const obs1h = allObservations24h.filter((o) => o.timestampMs >= cutoffMs);
+  const cutoffMs = nowMs - Math.max(60_000, windowMs);
+  const obsInWindow = allObservations24h.filter((o) => o.timestampMs >= cutoffMs);
 
   let rawPeakGustMph = 0;
   let rawPeakDirectionDeg = 0;
   let rawPeakTimestampMs: number | null = null;
+  let est10mForRawPeakMph = 0;
   let est10mPeakGustMph = 0;
   let est10mPeakDirectionDeg = 0;
   let est10mPeakTimestampMs: number | null = null;
   let rawGustForEstPeakMph = 0;
 
-  for (const o of obs1h) {
-    if (
-      o.gustMph > rawPeakGustMph ||
-      (rawPeakTimestampMs === null && o.gustMph >= rawPeakGustMph)
-    ) {
-      rawPeakGustMph = o.gustMph;
-      rawPeakDirectionDeg = o.directionDeg;
-      rawPeakTimestampMs = o.timestampMs;
-    }
+  for (const o of obsInWindow) {
     const est = estimateOpenTerrainWind(
       o.avgMph,
       o.gustMph,
@@ -3102,6 +3113,15 @@ export function computeRolling1hPeakGust(params: {
       siteCalibration,
       true
     );
+    if (
+      o.gustMph > rawPeakGustMph ||
+      (rawPeakTimestampMs === null && o.gustMph >= rawPeakGustMph)
+    ) {
+      rawPeakGustMph = o.gustMph;
+      rawPeakDirectionDeg = o.directionDeg;
+      rawPeakTimestampMs = o.timestampMs;
+      est10mForRawPeakMph = est.estPeakGustMph;
+    }
     if (
       est.estPeakGustMph > est10mPeakGustMph ||
       (est10mPeakTimestampMs === null && est.estPeakGustMph >= est10mPeakGustMph)
@@ -3117,6 +3137,14 @@ export function computeRolling1hPeakGust(params: {
   for (const spike of rapidWindSpikes) {
     if (spike.timestampMs < cutoffMs) continue;
     spikeCount++;
+    const est = estimateOpenTerrainWind(
+      spike.avgMph,
+      spike.gustMph,
+      spike.directionDeg,
+      openTerrainTrim,
+      siteCalibration,
+      true
+    );
     if (
       spike.gustMph > rawPeakGustMph ||
       (Math.abs(spike.gustMph - rawPeakGustMph) < 0.05 &&
@@ -3126,15 +3154,8 @@ export function computeRolling1hPeakGust(params: {
       rawPeakGustMph = spike.gustMph;
       rawPeakDirectionDeg = spike.directionDeg;
       rawPeakTimestampMs = spike.timestampMs;
+      est10mForRawPeakMph = est.estPeakGustMph;
     }
-    const est = estimateOpenTerrainWind(
-      spike.avgMph,
-      spike.gustMph,
-      spike.directionDeg,
-      openTerrainTrim,
-      siteCalibration,
-      true
-    );
     if (
       est.estPeakGustMph > est10mPeakGustMph ||
       (Math.abs(est.estPeakGustMph - est10mPeakGustMph) < 0.05 &&
@@ -3148,6 +3169,35 @@ export function computeRolling1hPeakGust(params: {
     }
   }
 
+  let liveIncluded = 0;
+  if (liveTick && liveTick.lastUpdatedMs > 0 && liveTick.gustMph > 0) {
+    const liveTsMs = liveTick.peakGustTimestampMs ?? liveTick.lastUpdatedMs;
+    if (liveTsMs >= cutoffMs) {
+      liveIncluded = 1;
+      const liveDirDeg = liveTick.peakGustDirectionDeg ?? liveTick.directionDeg;
+      const est = estimateOpenTerrainWind(
+        liveTick.avg1mMph,
+        liveTick.gustMph,
+        liveDirDeg,
+        openTerrainTrim,
+        siteCalibration,
+        true
+      );
+      if (liveTick.gustMph > rawPeakGustMph || rawPeakTimestampMs === null) {
+        rawPeakGustMph = liveTick.gustMph;
+        rawPeakDirectionDeg = liveDirDeg;
+        rawPeakTimestampMs = liveTsMs;
+        est10mForRawPeakMph = est.estPeakGustMph;
+      }
+      if (est.estPeakGustMph > est10mPeakGustMph || est10mPeakTimestampMs === null) {
+        est10mPeakGustMph = est.estPeakGustMph;
+        est10mPeakDirectionDeg = liveDirDeg;
+        est10mPeakTimestampMs = liveTsMs;
+        rawGustForEstPeakMph = liveTick.gustMph;
+      }
+    }
+  }
+
   return {
     rawPeakGustMph,
     rawPeakDirectionDeg,
@@ -3156,8 +3206,23 @@ export function computeRolling1hPeakGust(params: {
     est10mPeakDirectionDeg,
     est10mPeakTimestampMs,
     rawGustForEstPeakMph,
-    sampleCount: obs1h.length + spikeCount,
+    est10mForRawPeakMph,
+    sampleCount: obsInWindow.length + spikeCount + liveIncluded,
   };
+}
+
+export function computeRolling1hPeakGust(params: {
+  allObservations24h: StormObservation[];
+  rapidWindSpikes?: RapidWindGustSpike[];
+  liveTick?: RollingPeakGustLiveTickInput | null;
+  siteCalibration?: SiteCalibrationConfig;
+  openTerrainTrim?: number;
+  nowMs?: number;
+}): Rolling1hPeakGustSummary {
+  return computeRollingPeakGustWindow({
+    ...params,
+    windowMs: 3600_000,
+  });
 }
 
 export function buildStormSummary(params: {

@@ -36,6 +36,7 @@ import {
   calculateWetBulbTempF,
   classifyPrecipitationPhase,
   computeRolling1hPeakGust,
+  computeRollingPeakGustWindow,
   computeTaperedValleyFeelsLikeOffsetF,
   computeWindDistribution,
   estimateSkyCover,
@@ -1126,18 +1127,58 @@ export default function App() {
     ]
   );
 
-  // Shared 1-hour rolling peak gust used by Dashboard -> Est. Open-Terrain Wind (10m)
-  // so 10m Peak Gust matches Storm Center (1h) identically.
-  const rolling1hPeak = useMemo(
-    () =>
-      computeRolling1hPeakGust({
-        allObservations24h: observations24h,
-        rapidWindSpikes,
-        siteCalibration: preferences.siteCalibration,
-        openTerrainTrim: preferences.openTerrainTrim,
-      }),
-    [observations24h, rapidWindSpikes, preferences.siteCalibration, preferences.openTerrainTrim]
-  );
+  // Shared 1-hour and 30-minute rolling peak gust trackers evaluated atomically on the exact same
+  // reference clock and 10m open-terrain pipeline so Est. 10m Peak Gust (1h) and the top Active
+  // Storm Alert marquee (30m Peak) match 100% identically whenever the 1h peak occurred within 30m.
+  const { rolling1hPeak, rolling30mPeak } = useMemo(() => {
+    const latestObsTimestampMs =
+      observations24h.length > 0 ? observations24h[observations24h.length - 1].timestampMs : 0;
+    const nowMs = Math.max(Date.now(), liveTick.lastUpdatedMs || 0, latestObsTimestampMs);
+
+    const peak1h = computeRolling1hPeakGust({
+      allObservations24h: observations24h,
+      rapidWindSpikes,
+      liveTick,
+      siteCalibration: preferences.siteCalibration,
+      openTerrainTrim: preferences.openTerrainTrim,
+      nowMs,
+    });
+
+    const peak30m = computeRollingPeakGustWindow({
+      allObservations24h: observations24h,
+      rapidWindSpikes,
+      liveTick,
+      windowMs: 30 * 60_000,
+      siteCalibration: preferences.siteCalibration,
+      openTerrainTrim: preferences.openTerrainTrim,
+      nowMs,
+    });
+
+    return {
+      rolling1hPeak: peak1h,
+      rolling30mPeak: {
+        est10mPeakGustMph: peak30m.est10mPeakGustMph,
+        rawGustFor10mPeakMph: peak30m.rawGustForEstPeakMph,
+        est10mPeakDirectionDeg: peak30m.est10mPeakDirectionDeg,
+        est10mPeakTimestampMs: peak30m.est10mPeakTimestampMs,
+        rawPeakGustMph: peak30m.rawPeakGustMph,
+        est10mForRawPeakMph: peak30m.est10mForRawPeakMph ?? peak30m.est10mPeakGustMph,
+        rawPeakDirectionDeg: peak30m.rawPeakDirectionDeg,
+        rawPeakTimestampMs: peak30m.rawPeakTimestampMs,
+      },
+    };
+  }, [
+    observations24h,
+    rapidWindSpikes,
+    liveTick.lastUpdatedMs,
+    liveTick.avg1mMph,
+    liveTick.gustMph,
+    liveTick.directionDeg,
+    liveTick.peakGustDirectionDeg,
+    liveTick.peakGustTimestampMs,
+    preferences.siteCalibration,
+    preferences.openTerrainTrim,
+  ]);
 
   // Rolling 60-minute storm summary for top marquee Slot 2 (SQUALL / FRONTAL within 60m)
   const rolling60mSummary = useMemo(() => {
@@ -1172,87 +1213,6 @@ export default function App() {
     recentStrikes,
     lastPrecipOnsetMs,
     preferences.severeConvectiveRiskEnabled,
-  ]);
-
-  // Rolling 30-minute peak gust for top marquee Slot 1 (HIGH WIND ALERT 30m Peak)
-  const rolling30mPeak = useMemo(() => {
-    const latestObsMs =
-      observations24h.length > 0 ? observations24h[observations24h.length - 1].timestampMs : 0;
-    const nowMs = Math.max(Date.now(), liveTick.lastUpdatedMs || 0, latestObsMs);
-    const cutoffMs = nowMs - 30 * 60_000;
-
-    let best10mMph = 0;
-    let rawFor10mMph = 0;
-    let best10mDirDeg = 0;
-    let best10mTsMs: number | null = null;
-
-    let bestRawMph = 0;
-    let est10mForRawMph = 0;
-    let bestRawDirDeg = 0;
-    let bestRawTsMs: number | null = null;
-
-    const consider = (avgMph: number, gustMph: number, dirDeg: number, tsMs: number) => {
-      if (tsMs < cutoffMs) return;
-      const est = estimateOpenTerrainWind(
-        avgMph,
-        gustMph,
-        dirDeg,
-        preferences.openTerrainTrim,
-        preferences.siteCalibration,
-        true
-      );
-      if (est.estPeakGustMph >= best10mMph) {
-        best10mMph = est.estPeakGustMph;
-        rawFor10mMph = gustMph;
-        best10mDirDeg = dirDeg;
-        best10mTsMs = tsMs;
-      }
-      if (gustMph >= bestRawMph) {
-        bestRawMph = gustMph;
-        est10mForRawMph = est.estPeakGustMph;
-        bestRawDirDeg = dirDeg;
-        bestRawTsMs = tsMs;
-      }
-    };
-
-    for (const obs of observations24h) {
-      if (obs.timestampMs < cutoffMs) continue;
-      consider(obs.avgMph, obs.gustMph, obs.directionDeg, obs.timestampMs);
-    }
-    for (const spike of rapidWindSpikes) {
-      if (spike.timestampMs < cutoffMs) continue;
-      consider(spike.avgMph, spike.gustMph, spike.directionDeg, spike.timestampMs);
-    }
-    if (liveTick.lastUpdatedMs >= cutoffMs && liveTick.gustMph > 0) {
-      consider(
-        liveTick.avg1mMph,
-        liveTick.gustMph,
-        liveTick.peakGustDirectionDeg ?? liveTick.directionDeg,
-        liveTick.peakGustTimestampMs ?? liveTick.lastUpdatedMs
-      );
-    }
-
-    return {
-      est10mPeakGustMph: best10mMph,
-      rawGustFor10mPeakMph: rawFor10mMph,
-      est10mPeakDirectionDeg: best10mDirDeg,
-      est10mPeakTimestampMs: best10mTsMs,
-      rawPeakGustMph: bestRawMph,
-      est10mForRawPeakMph: est10mForRawMph,
-      rawPeakDirectionDeg: bestRawDirDeg,
-      rawPeakTimestampMs: bestRawTsMs,
-    };
-  }, [
-    observations24h,
-    rapidWindSpikes,
-    liveTick.lastUpdatedMs,
-    liveTick.avg1mMph,
-    liveTick.gustMph,
-    liveTick.directionDeg,
-    liveTick.peakGustDirectionDeg,
-    liveTick.peakGustTimestampMs,
-    preferences.openTerrainTrim,
-    preferences.siteCalibration,
   ]);
 
   const isPressureFallWatchActive =
